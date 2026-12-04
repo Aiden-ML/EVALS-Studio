@@ -97,6 +97,9 @@ export interface AtomicCapability {
   iconKind: 'dual' | 'check' | 'code' | 'partition' | 'boundary' | 'db' | 'rag' | 'bars';
   tag: string;
   dotColor: string;
+  description?: string;
+  supportsCrossEval?: boolean;
+  usesSandbox?: boolean;
 }
 
 export interface EvalTemplate {
@@ -284,6 +287,7 @@ interface EvalsState {
   backendOnline: boolean;
   hydrated: boolean;
   skills: SkillItem[];
+  capabilities: AtomicCapability[];
   hydrateFromBackend: () => Promise<void>;
 
   mode: WorkspaceMode;
@@ -390,6 +394,7 @@ export const useEvalsStore = create<EvalsState>((set, get) => ({
   backendOnline: false,
   hydrated: false,
   skills: SKILLS_LIST,
+  capabilities: ATOMIC_CAPABILITIES,
   hydrateFromBackend: async () => {
     try {
       const data = await api.getBootstrap();
@@ -413,6 +418,10 @@ export const useEvalsStore = create<EvalsState>((set, get) => ({
           selectedTaskId: data.tasks[0]?.id || s.selectedTaskId,
           archivedGroups: data.archivedGroups,
           skills: data.skills.length > 0 ? data.skills : s.skills,
+          capabilities:
+            data.capabilities && data.capabilities.length > 0
+              ? data.capabilities
+              : s.capabilities,
           selectedChatModel: firstModel,
           autoRunConfig: {
             ...s.autoRunConfig,

@@ -13,7 +13,8 @@ from ..models_db import (
     ReportTemplateDB,
     TaskRecordDB,
 )
-from ..schemas import BootstrapOut, SkillItemOut
+from ..capabilities.registry import list_capabilities_meta
+from ..schemas import AtomicCapabilityOut, BootstrapOut, SkillItemOut
 from ..serializers import (
     build_archived_groups,
     conv_to_out,
@@ -60,6 +61,7 @@ def get_bootstrap(db: Session = Depends(get_db)):
     tasks = db.query(TaskRecordDB).order_by(TaskRecordDB.created_at.desc()).all()
     archived_groups = build_archived_groups(db)
     skills = [SkillItemOut(**sk) for sk in scan_skills()]
+    capabilities = [AtomicCapabilityOut(**c.model_dump()) for c in list_capabilities_meta()]
 
     return BootstrapOut(
         defaultReportDir=default_report_dir,
@@ -71,6 +73,7 @@ def get_bootstrap(db: Session = Depends(get_db)):
         tasks=[task_to_out(tk) for tk in tasks],
         archivedGroups=archived_groups,
         skills=skills,
+        capabilities=capabilities,
     )
 
 

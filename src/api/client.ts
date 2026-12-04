@@ -1,5 +1,6 @@
 import type {
   ArchivedProjectGroup,
+  AtomicCapability,
   AttachmentItem,
   Conversation,
   EvalTemplate,
@@ -26,6 +27,7 @@ export interface BootstrapPayload {
   tasks: TaskRecord[];
   archivedGroups: ArchivedProjectGroup[];
   skills: SkillItem[];
+  capabilities?: AtomicCapability[];
 }
 
 export interface ModelFetchResult {
@@ -72,6 +74,18 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   getBootstrap: () => requestJson<BootstrapPayload>('/api/bootstrap'),
+
+  listCapabilities: () => requestJson<AtomicCapability[]>('/api/capabilities'),
+
+  runCapability: (capId: string, payload: Record<string, unknown>) =>
+    requestJson<{
+      result: Record<string, unknown>;
+      reportMarkdown?: string | null;
+      reportPath?: string | null;
+    }>(`/api/capabilities/${encodeURIComponent(capId)}/run`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   updateDefaultReportDir: (defaultReportDir: string) =>
     requestJson<{ defaultReportDir: string }>('/api/settings', {
