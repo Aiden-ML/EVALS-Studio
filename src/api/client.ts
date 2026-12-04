@@ -1,0 +1,252 @@
+import type {
+  ArchivedProjectGroup,
+  AttachmentItem,
+  Conversation,
+  EvalTemplate,
+  ModelConfig,
+  RepoItem,
+  ReportTemplate,
+  TaskRecord,
+} from '../store/useEvalsStore';
+
+export interface SkillItem {
+  id: string;
+  name: string;
+  desc: string;
+  path?: string | null;
+}
+
+export interface BootstrapPayload {
+  defaultReportDir: string;
+  repos: RepoItem[];
+  conversations: Conversation[];
+  evalTemplates: EvalTemplate[];
+  reportTemplates: ReportTemplate[];
+  models: ModelConfig[];
+  tasks: TaskRecord[];
+  archivedGroups: ArchivedProjectGroup[];
+  skills: SkillItem[];
+}
+
+export interface ModelFetchResult {
+  models: string[];
+  resolvedBaseUrl: string;
+  source: 'remote' | 'fallback';
+  message: string;
+}
+
+export interface ModelTestResult {
+  ok: boolean;
+  latencyMs: number;
+  model: string;
+  replyPreview: string;
+  error: string | null;
+}
+
+export interface RepoMutationResult {
+  repo: RepoItem;
+  conversation?: Conversation;
+  warning?: string | null;
+}
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const resp = await fetch(url, {
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers || {}),
+    },
+    ...init,
+  });
+  if (!resp.ok) {
+    let detail = `HTTP ${resp.status}`;
+    try {
+      const errBody = await resp.json();
+      detail = errBody.detail || JSON.stringify(errBody);
+    } catch {
+      detail = await resp.text().catch(() => detail);
+    }
+    throw new Error(detail);
+  }
+  return resp.json() as Promise<T>;
+}
+
+export const api = {
+  getBootstrap: () => requestJson<BootstrapPayload>('/api/bootstrap'),
+
+  updateDefaultReportDir: (defaultReportDir: string) =>
+    requestJson<{ defaultReportDir: string }>('/api/settings', {
+      method: 'PATCH',
+      body: JSON.stringify({ defaultReportDir }),
+    }),
+
+  // Repos
+  createRepo: (payload: {
+    name: string;
+    type: 'Local Git' | 'GitHub Remote';
+    address: string;
+    customReportDir?: string;
+  }) =>
+    requestJson<RepoMutationResult>('/api/repos', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateRepo: (
+    repoId: string,
+    patch: { name?: string; address?: string; customReportDir?: string; pinned?: boolean }
+  ) =>
+    requestJson<RepoMutationResult>(`/api/repos/${encodeURIComponent(repoId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  syncRepo: (repoId: string) =>
+    requestJson<RepoMutationResult>(`/api/repos/${encodeURIComponent(repoId)}/sync`, {
+      method: 'POST',
+    }),
+
+  reorderRepos: (orderedIds: string[]) =>
+    requestJson<{ ok: boolean }>('/api/repos/reorder', {
+      method: 'PATCH',
+      body: JSON.stringify({ orderedIds }),
+    }),
+
+  archiveRepo: (repoId: string) =>
+    requestJson<{ ok: boolean }>(`/api/repos/${encodeURIComponent(repoId)}/archive`, {
+      method: 'POST',
+    }),
+
+  deleteRepo: (repoId: string) =>
+    requestJson<{ ok: boolean }>(`/api/repos/${encodeURIComponent(repoId)}`, {
+      method: 'DELETE',
+    }),
+
+  // Models
+  fetchRemoteModels: (payload: { provider: string; apiKey: string; baseUrl?: string }) =>
+    requestJson<ModelFetchResult>('/api/models/fetch', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  addModelsBatch: (
+    items: Array<{
+      name: string;
+      provider: string;
+      providerLabel: string;
+      enabled: boolean;
+      baseUrl?: string;
+      apiKey?: string;
+      extraConfig?: Record<string, unknown>;
+    }>
+  ) =>
+    requestJson<ModelConfig[]>('/api/models/batch', {
+      method: 'POST',
+      body: JSON.stringify({ items }),
+    }),
+
+  toggleModel: (modelId: string) =>
+    requestJson<ModelConfig>(`/api/models/${encodeURIComponent(modelId)}/toggle`, {
+      method: 'PATCH',
+    }),
+
+  testModel: (modelId: string) =>
+    requestJson<ModelTestResult>(`/api/models/${encodeURIComponent(modelId)}/test`, {
+      method: 'POST',
+    }),
+
+  deleteModel: (modelId: string) =>
+    requestJson<{ ok: boolean }>(`/api/models/${encodeURIComponent(modelId)}`, {
+      method: 'DELETE',
+    }),
+
+  // Templates
+  saveEvalTemplate: (tpl: EvalTemplate) =>
+    requestJson<EvalTemplate>(`/api/templates/eval/${encodeURIComponent(tpl.id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(tpl),
+    }),
+
+  toggleEvalTemplate: (id: string) =>
+    requestJson<EvalTemplate>(`/api/templates/eval/${encodeURIComponent(id)}/toggle`, {
+      method: 'PATCH',
+    }),
+
+  deleteEvalTemplate: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/templates/eval/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  saveReportTemplate: (tpl: ReportTemplate) =>
+    requestJson<ReportTemplate>(`/api/templates/report/${encodeURIComponent(tpl.id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(tpl),
+    }),
+
+  toggleReportTemplate: (id: string) =>
+    requestJson<ReportTemplate>(`/api/templates/report/${encodeURIComponent(id)}/toggle`, {
+      method: 'PATCH',
+    }),
+
+  deleteReportTemplate: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/templates/report/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  // Conversations & Attachments
+  createConversation: (repoId: string, title = '新建评测对话') =>
+    requestJson<Conversation>('/api/conversations', {
+      method: 'POST',
+      body: JSON.stringify({ repoId, title }),
+    }),
+
+  updateConversation: (convId: string, patch: { title?: string; pinned?: boolean }) =>
+    requestJson<Conversation>(`/api/conversations/${encodeURIComponent(convId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  archiveConversation: (convId: string) =>
+    requestJson<{ ok: boolean }>(`/api/conversations/${encodeURIComponent(convId)}/archive`, {
+      method: 'POST',
+    }),
+
+  deleteConversation: (convId: string) =>
+    requestJson<{ ok: boolean }>(`/api/conversations/${encodeURIComponent(convId)}`, {
+      method: 'DELETE',
+    }),
+
+  uploadAttachment: async (repoId: string, file: File): Promise<AttachmentItem> => {
+    const form = new FormData();
+    form.append('repoId', repoId);
+    form.append('file', file);
+    const resp = await fetch('/api/attachments', {
+      method: 'POST',
+      body: form,
+    });
+    if (!resp.ok) {
+      throw new Error(`上传失败 (HTTP ${resp.status})`);
+    }
+    return resp.json() as Promise<AttachmentItem>;
+  },
+
+  // Archive
+  restoreArchivedRepo: (repoId: string) =>
+    requestJson<{ ok: boolean }>(`/api/archive/repos/${encodeURIComponent(repoId)}/restore`, {
+      method: 'POST',
+    }),
+
+  deleteArchivedRepo: (repoId: string) =>
+    requestJson<{ ok: boolean }>(`/api/archive/repos/${encodeURIComponent(repoId)}`, {
+      method: 'DELETE',
+    }),
+
+  restoreArchivedChat: (chatId: string) =>
+    requestJson<{ ok: boolean }>(`/api/archive/chats/${encodeURIComponent(chatId)}/restore`, {
+      method: 'POST',
+    }),
+
+  deleteArchivedChat: (chatId: string) =>
+    requestJson<{ ok: boolean }>(`/api/archive/chats/${encodeURIComponent(chatId)}`, {
+      method: 'DELETE',
+    }),
+};
