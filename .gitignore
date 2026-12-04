@@ -1,0 +1,25 @@
+# Dependencies & build artifacts
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Python & uv
+backend/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local secrets & runtime data (NEVER commit API keys or local DB!)
+.env
+backend/.env
+backend/data/
+backend/workspaces/
+*.db
+*.sqlite
+*.sqlite3
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
