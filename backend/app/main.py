@@ -1,0 +1,38 @@
+from contextlib import asynccontextmanager
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from .config import settings
+from .database import Base, SessionLocal, engine
+from .routers import archive, bootstrap, conversations, models, repos, templates
+from .seed import seed_initial_data
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    settings.ensure_dirs()
+    Base.metadata.create_all(bind=engine)
+    db = SessionLocal()
+    try:
+        await seed_initial_data(db)
+    finally:
+        db.close()
+    yield
+
+
+app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization"],
+)
+
+app.include_router(bootstrap.router)
+app.include_router(repos.router)
+app.include_router(models.router)
+app.include_router(templates.router)
+app.include_router(conversations.router)
+app.include_router(archive.router)

@@ -1,0 +1,63 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  * {
+    border-color: #CBD5E1;
+  }
+  body {
+    overflow: hidden;
+    user-select: none;
+  }
+}
+
+/* Clean flat canvas background (dot-grid removed per user's updated prototype) */
+.bg-pixel-grid {
+  background-color: #F8FAFC;
+}
+
+/* Allow text selection freely inside chat messages, editors, code & logs */
+.selectable-text {
+  user-select: text;
+}
+
+/* Sleek restrained scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #CBD5E1;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94A3B8;
+}
+
+/* Pixel progress active scanline shimmer */
+@keyframes pixelPulse {
+  0%, 100% {
+    filter: brightness(1);
+    transform: scaleY(1);
+  }
+  50% {
+    filter: brightness(1.08);
+    transform: scaleY(1.08);
+  }
+}
+.animate-pixel-pulse {
+  animation: pixelPulse 1.2s ease-in-out infinite;
+}
+
+/* Streaming caret blink */
+@keyframes caretBlink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+.animate-caret {
+  animation: caretBlink 0.9s infinite;
+}
