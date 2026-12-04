@@ -4,7 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .config import settings
 from .database import Base, SessionLocal, engine
-from .routers import archive, bootstrap, conversations, models, repos, templates
+from .routers import archive, bootstrap, capabilities, conversations, models, repos, templates
 from .seed import seed_initial_data
 
 
@@ -31,6 +31,7 @@ app.add_middleware(
 )
 
 app.include_router(bootstrap.router)
+app.include_router(capabilities.router)
 app.include_router(repos.router)
 app.include_router(models.router)
 app.include_router(templates.router)

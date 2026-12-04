@@ -215,6 +215,18 @@ class SkillItemOut(BaseModel):
     path: str | None = None
 
 
+class AtomicCapabilityOut(BaseModel):
+    id: str
+    name: str
+    category: Literal["基础检查与审阅", "黑白盒与传统集成", "AI 能力评测"]
+    iconKind: Literal["dual", "check", "code", "partition", "boundary", "db", "rag", "bars"]
+    tag: str
+    dotColor: str
+    description: str = ""
+    supportsCrossEval: bool = True
+    usesSandbox: bool = False
+
+
 class BootstrapOut(BaseModel):
     defaultReportDir: str
     repos: list[RepoOut]
@@ -225,6 +237,7 @@ class BootstrapOut(BaseModel):
     tasks: list[TaskRecordOut]
     archivedGroups: list[ArchivedProjectGroupOut]
     skills: list[SkillItemOut]
+    capabilities: list[AtomicCapabilityOut] = Field(default_factory=list)
 
 
 class CommitDiffOut(BaseModel):

@@ -1,8 +1,12 @@
+import asyncio
+import json
+import re
 import time
 from typing import Any
 import httpx
 
 from ..config import settings
+from ..core.guardrails import redact_secrets
 
 
 PROVIDER_DEFAULT_BASE_URLS: dict[str, str] = {
@@ -216,3 +220,162 @@ async def test_model_connection(
             "replyPreview": "",
             "error": str(exc),
         }
+
+
+def extract_json_block(raw_text: str) -> Any:
+    """Robustly parse a JSON object/array from an LLM response (fenced or inline)."""
+    text = (raw_text or "").strip()
+    if not text:
+        return None
+
+    # 1. Direct JSON parse
+    try:
+        return json.loads(text)
+    except Exception:
+        pass
+
+    # 2. Fenced ```json ... ``` or ``` ... ``` block
+    fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)```", text, flags=re.IGNORECASE)
+    if fence_match:
+        try:
+            return json.loads(fence_match.group(1).strip())
+        except Exception:
+            pass
+
+    # 3. First balanced {...} or [...] slice
+    for opener, closer in (("{", "}"), ("[", "]")):
+        start = text.find(opener)
+        end = text.rfind(closer)
+        if start != -1 and end > start:
+            try:
+                return json.loads(text[start : end + 1])
+            except Exception:
+                pass
+    return None
+
+
+async def chat_completion(
+    *,
+    model_name: str,
+    provider: str,
+    messages: list[dict[str, str]],
+    api_key: str | None = None,
+    base_url: str | None = None,
+    temperature: float = 0.2,
+    max_tokens: int = 4096,
+    max_retries: int = 2,
+    timeout_sec: float = 90.0,
+) -> dict[str, Any]:
+    """
+    Execute a resilient chat completion with outbound secret redaction and exponential backoff retries.
+    Returns: {ok, content, reasoning, latencyMs, usage, model, error}
+    """
+    resolved_base = normalize_base_url(provider, base_url)
+    effective_key = resolve_effective_api_key(provider, api_key)
+    if not effective_key:
+        return {
+            "ok": False,
+            "content": "",
+            "reasoning": "",
+            "latencyMs": 0,
+            "usage": {},
+            "model": model_name,
+            "error": f"模型 {model_name} 未配置有效 API Key",
+        }
+
+    # Redact any accidental secrets before sending outbound messages
+    sanitized_messages = [
+        {"role": m["role"], "content": redact_secrets(m.get("content", ""))}
+        for m in messages
+    ]
+
+    is_official_anthropic = provider == "claude" and "anthropic.com" in resolved_base
+    last_error = "unknown error"
+
+    for attempt in range(max_retries + 1):
+        t0 = time.perf_counter()
+        try:
+            async with httpx.AsyncClient(timeout=timeout_sec) as client:
+                if is_official_anthropic:
+                    system_parts = [m["content"] for m in sanitized_messages if m["role"] == "system"]
+                    user_msgs = [m for m in sanitized_messages if m["role"] != "system"]
+                    body: dict[str, Any] = {
+                        "model": model_name,
+                        "max_tokens": max_tokens,
+                        "temperature": temperature,
+                        "messages": user_msgs,
+                    }
+                    if system_parts:
+                        body["system"] = "\n\n".join(system_parts)
+                    resp = await client.post(
+                        f"{resolved_base}/messages",
+                        headers={
+                            "x-api-key": effective_key,
+                            "anthropic-version": "2023-06-01",
+                            "content-type": "application/json",
+                        },
+                        json=body,
+                    )
+                else:
+                    resp = await client.post(
+                        f"{resolved_base}/chat/completions",
+                        headers={
+                            "Authorization": f"Bearer {effective_key}",
+                            "Content-Type": "application/json",
+                        },
+                        json={
+                            "model": model_name,
+                            "temperature": temperature,
+                            "max_tokens": max_tokens,
+                            "messages": sanitized_messages,
+                        },
+                    )
+
+            elapsed_ms = int((time.perf_counter() - t0) * 1000)
+            if resp.status_code in (429, 500, 502, 503, 504) and attempt < max_retries:
+                await asyncio.sleep(0.8 * (2**attempt))
+                continue
+            if resp.status_code >= 400:
+                last_error = f"HTTP {resp.status_code}: {redact_secrets(resp.text[:300])}"
+                break
+
+            data = resp.json()
+            content = ""
+            reasoning = ""
+            usage = data.get("usage") or {}
+            if is_official_anthropic:
+                blocks = data.get("content") or []
+                content = "\n".join(
+                    str(b.get("text", "")) for b in blocks if isinstance(b, dict) and b.get("type") == "text"
+                )
+            else:
+                choices = data.get("choices") or []
+                if choices and isinstance(choices[0], dict):
+                    msg = choices[0].get("message") or {}
+                    content = str(msg.get("content") or "")
+                    reasoning = str(msg.get("reasoning_content") or "")
+
+            return {
+                "ok": True,
+                "content": content.strip(),
+                "reasoning": reasoning.strip(),
+                "latencyMs": elapsed_ms,
+                "usage": usage,
+                "model": model_name,
+                "error": None,
+            }
+        except Exception as exc:
+            last_error = redact_secrets(str(exc))
+            if attempt < max_retries:
+                await asyncio.sleep(0.8 * (2**attempt))
+                continue
+
+    return {
+        "ok": False,
+        "content": "",
+        "reasoning": "",
+        "latencyMs": 0,
+        "usage": {},
+        "model": model_name,
+        "error": last_error,
+    }
