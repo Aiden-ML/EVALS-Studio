@@ -21,7 +21,7 @@ import {
   useEvalsStore,
 } from '../store/useEvalsStore';
 import { PixelDragGrip, PixelSpinner, ProviderIcon } from './icons/BrandAndPixelIcons';
-import { CapabilityMiniIcon, GitHubCommitList } from './shared/GitHubCommitList';
+import { GitHubCommitList } from './shared/GitHubCommitList';
 import {
   cn,
   MemphisButton,
@@ -30,12 +30,6 @@ import {
   SegmentedTabs,
   SPRING_DAMPED,
 } from './ui/MemphisPrimitives';
-
-const CATEGORIES: AtomicCapability['category'][] = [
-  '基础检查与审阅',
-  '黑白盒与传统集成',
-  'AI 能力评测',
-];
 
 export const AutonomousWorkspace: React.FC<{ onToast: (msg: string) => void }> = ({
   onToast,
@@ -58,11 +52,11 @@ export const AutonomousWorkspace: React.FC<{ onToast: (msg: string) => void }> =
   const capabilities = useEvalsStore((s) => s.capabilities);
   const openModal = useEvalsStore((s) => s.openModal);
 
-  const [expandedCats, setExpandedCats] = useState<Record<string, boolean>>({
-    基础检查与审阅: true,
-    黑白盒与传统集成: true,
-    'AI 能力评测': true,
-  });
+  const [expandedCats, setExpandedCats] = useState<Record<string, boolean>>({});
+  const categories = useMemo(
+    () => Array.from(new Set(capabilities.map((c) => c.category))),
+    [capabilities]
+  );
   const [dragOverLayer, setDragOverLayer] = useState<number | null>(null);
   const [authorFilter, setAuthorFilter] = useState('ALL');
   const [commitQuery, setCommitQuery] = useState('');
@@ -155,10 +149,10 @@ export const AutonomousWorkspace: React.FC<{ onToast: (msg: string) => void }> =
   };
 
   const getLayerLabel = (idx: number, total: number) => {
-    if (idx === 0) return { tag: 'Layer 1 · 顶层', title: '基础检查与静态审阅（串行准入）' };
+    if (idx === 0) return { tag: 'Layer 1', title: '前置准入' };
     if (idx === total - 1 && total >= 3)
-      return { tag: `Layer ${idx + 1} · 底层`, title: '事实核验与汇总诊断输出' };
-    return { tag: `Layer ${idx + 1} · 中层`, title: '独立沙箱同步 / 双模型交叉并行层' };
+      return { tag: `Layer ${idx + 1}`, title: '验收汇总' };
+    return { tag: `Layer ${idx + 1}`, title: '并行实测' };
   };
 
   return (
@@ -169,19 +163,19 @@ export const AutonomousWorkspace: React.FC<{ onToast: (msg: string) => void }> =
           <PanelGroup direction="vertical" autoSaveId="evals-auto-left-v" className="h-full">
             {/* Upper: Categorized Atomic Capabilities (Expanded by default!) */}
             <Panel defaultSize={64} minSize={35} className="flex flex-col overflow-hidden">
-              <div className="h-[44px] px-3.5 border-b border-borderLight flex items-center justify-between shrink-0 bg-canvas">
-                <span className="text-xs font-black text-ink">原子能力库</span>
-                <span className="text-[10.5px] font-semibold text-lightMuted">
-                  拖拽或点击加入画布
+              <div className="h-[40px] px-3.5 border-b border-borderLight flex items-center justify-between shrink-0 bg-canvas">
+                <span className="text-xs font-black text-ink">原子能力</span>
+                <span className="font-mono text-[10.5px] font-bold text-lightMuted">
+                  {capabilities.length}
                 </span>
               </div>
 
-              <div className="flex-1 overflow-y-auto p-3 space-y-3">
-                {CATEGORIES.map((cat) => {
+              <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5">
+                {categories.map((cat) => {
                   const isOpen = expandedCats[cat] ?? true;
                   const items = capabilities.filter((c) => c.category === cat);
                   return (
-                    <div key={cat} className="space-y-1.5">
+                    <div key={cat} className="space-y-1">
                       <button
                         type="button"
                         onClick={() =>
@@ -203,11 +197,12 @@ export const AutonomousWorkspace: React.FC<{ onToast: (msg: string) => void }> =
                       </button>
 
                       <PushCollapse open={isOpen}>
-                        <div className="space-y-1.5 pt-0.5">
+                        <div className="space-y-1 pt-0.5">
                           {items.map((cap) => (
                             <motion.div
                               key={cap.id}
                               draggable
+                              title={cap.description || cap.name}
                               onDragStart={(e) => {
                                 (e as unknown as React.DragEvent).dataTransfer.setData(
                                   'text/evals-cap',
@@ -216,29 +211,27 @@ export const AutonomousWorkspace: React.FC<{ onToast: (msg: string) => void }> =
                               }}
                               onClick={() => {
                                 const targetLayer =
-                                  cap.category === '基础检查与审阅'
+                                  cap.category === '代码审阅与静态安全'
                                     ? 0
                                     : Math.min(1, autoLayers.length - 1);
                                 addCapToAutoLayer(targetLayer, cap.id);
-                                onToast(`已将「${cap.name}」加入第 ${targetLayer + 1} 层`);
+                                onToast(`已加入 Layer ${targetLayer + 1}：${cap.name}`);
                               }}
                               whileHover={{ x: 2, boxShadow: '2px 2px 0px #0F172A' }}
                               whileTap={{ scale: 0.98 }}
                               transition={SPRING_DAMPED}
-                              className="p-2 rounded-[10px] bg-white border-[1.5px] border-ink flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing select-none"
+                              className="px-2.5 py-1.5 rounded-[9px] bg-white border-[1.5px] border-ink flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing select-none"
                             >
                               <div className="flex items-center gap-2 min-w-0">
-                                <CapabilityMiniIcon kind={cap.iconKind} dotColor={cap.dotColor} />
-                                <div className="min-w-0">
-                                  <div className="text-xs font-bold text-ink truncate">
-                                    {cap.name}
-                                  </div>
-                                  <div className="text-[10px] font-semibold text-lightMuted">
-                                    {cap.tag}
-                                  </div>
-                                </div>
+                                <span
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{ backgroundColor: cap.dotColor }}
+                                />
+                                <span className="text-xs font-bold text-ink truncate">
+                                  {cap.name}
+                                </span>
                               </div>
-                              <div className="flex items-center gap-1 shrink-0">
+                              <div className="flex items-center gap-0.5 shrink-0">
                                 <button
                                   type="button"
                                   title={`立即试跑「${cap.name}」`}
@@ -246,10 +239,10 @@ export const AutonomousWorkspace: React.FC<{ onToast: (msg: string) => void }> =
                                     e.stopPropagation();
                                     void handleQuickRunCapability(cap);
                                   }}
-                                  className="w-6 h-6 rounded-[6px] border border-transparent hover:border-ink hover:bg-yellow-soft flex items-center justify-center text-muted hover:text-ink transition-colors cursor-pointer"
+                                  className="w-5 h-5 rounded-[5px] hover:bg-yellow-soft flex items-center justify-center text-muted hover:text-ink transition-colors cursor-pointer"
                                 >
                                   {runningCapId === cap.id ? (
-                                    <PixelSpinner size={12} />
+                                    <PixelSpinner size={11} />
                                   ) : (
                                     <Play className="w-3 h-3" />
                                   )}
@@ -462,26 +455,21 @@ export const AutonomousWorkspace: React.FC<{ onToast: (msg: string) => void }> =
                                   animate={{ opacity: 1, scale: 1 }}
                                   exit={{ opacity: 0, scale: 0.85 }}
                                   transition={SPRING_DAMPED}
-                                  className="bg-white border-2 border-ink rounded-[12px] p-2.5 shadow-memphis-sm flex items-center justify-between gap-2"
+                                  className="bg-white border-[1.5px] border-ink rounded-[10px] px-3 py-2 shadow-memphis-sm flex items-center justify-between gap-2"
                                 >
-                                  <div className="flex items-center gap-2.5 min-w-0">
-                                    <CapabilityMiniIcon
-                                      kind={cap.iconKind}
-                                      dotColor={cap.dotColor}
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <span
+                                      className="w-2 h-2 rounded-full shrink-0"
+                                      style={{ backgroundColor: cap.dotColor }}
                                     />
-                                    <div className="min-w-0">
-                                      <div className="text-xs font-black text-ink truncate">
-                                        {cap.name}
-                                      </div>
-                                      <div className="text-[10px] font-semibold text-muted">
-                                        {cap.tag}
-                                      </div>
-                                    </div>
+                                    <span className="text-xs font-bold text-ink truncate">
+                                      {cap.name}
+                                    </span>
                                   </div>
                                   <button
                                     type="button"
                                     onClick={() => removeCapFromAutoLayer(layerIdx, cIdx)}
-                                    className="p-1 rounded-full text-lightMuted hover:text-[#DC2626] hover:bg-subtle transition-colors cursor-pointer shrink-0"
+                                    className="p-0.5 rounded-full text-lightMuted hover:text-[#DC2626] hover:bg-subtle transition-colors cursor-pointer shrink-0"
                                     title="移除该能力"
                                   >
                                     <X className="w-3.5 h-3.5" />

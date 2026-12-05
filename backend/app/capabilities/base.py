@@ -24,11 +24,40 @@ class Finding(BaseModel):
     consensus: Literal["CONSENSUS", "DISPUTED", "VERIFIED", "SINGLE"] = "SINGLE"
 
 
+CapabilityCategory = Literal[
+    "代码审阅与静态安全",
+    "黑盒与接口契约测试",
+    "集成与系统并发测试",
+    "回归执行与需求验收",
+    "AI 能力与安全评测",
+]
+
+CapabilityIconKind = Literal[
+    "dual",
+    "check",
+    "code",
+    "shield",
+    "partition",
+    "boundary",
+    "table",
+    "flow",
+    "contract",
+    "db",
+    "bolt",
+    "gauge",
+    "regression",
+    "checklist",
+    "rag",
+    "bars",
+    "bot",
+]
+
+
 class CapabilityMeta(BaseModel):
     id: str
     name: str
-    category: Literal["基础检查与审阅", "黑白盒与传统集成", "AI 能力评测"]
-    iconKind: Literal["dual", "check", "code", "partition", "boundary", "db", "rag", "bars"]
+    category: CapabilityCategory
+    iconKind: CapabilityIconKind
     tag: str
     dotColor: str
     description: str = ""

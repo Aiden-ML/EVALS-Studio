@@ -241,13 +241,8 @@ export const ModelsModal: React.FC<{ onToast: (msg: string) => void }> = ({ onTo
             </button>
           )}
           <span className="text-base font-black text-ink">
-            {view === 'list' ? '模型配置管理' : '添加模型'}
+            {view === 'list' ? '模型配置' : '添加模型'}
           </span>
-          {view === 'list' && (
-            <code className="px-2 py-0.5 rounded bg-subtle border border-borderLight font-mono text-[11px] text-muted">
-              ~/.evals/models.json
-            </code>
-          )}
         </div>
 
         <div className="flex items-center gap-2.5">

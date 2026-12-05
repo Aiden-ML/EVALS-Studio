@@ -1,41 +1,61 @@
-"""Central plugin registry for all 9 EVALS-Studio atomic evaluation capabilities."""
+"""Central plugin registry for all 16 EVALS-Studio full-lifecycle atomic evaluation capabilities."""
 
 from ..core.guardrails import run_with_timeout
+from .acceptance_caps import RegressionSuiteCapability, RequirementAcceptanceCapability
 from .ai_eval_caps import (
+    AgentTaskAndRedTeamCapability,
     AgentToolAccuracyCapability,
     RagFaithfulnessCapability,
     RagRecallCapability,
 )
 from .base import BaseCapability, CapabilityMeta, CapabilityResult, EvalContext
-from .integration_caps import (
+from .blackbox_caps import (
     BoundaryValueCapability,
+    ContractImpactCapability,
     EquivalencePartitionCapability,
+)
+from .integration_caps import (
+    BusinessScenarioCapability,
+    ConcurrencyIdempotencyCapability,
     HttpSqlIntegrationCapability,
 )
 from .review_caps import (
     CodeHygieneCapability,
     DualModelReviewCapability,
     FactCheckCapability,
+    SecurityAuditCapability,
 )
 
 
 _REGISTERED_CAPABILITIES: list[BaseCapability] = [
+    # 1. 代码审阅与静态安全 (4)
     DualModelReviewCapability(),
     FactCheckCapability(),
     CodeHygieneCapability(),
+    SecurityAuditCapability(),
+    # 2. 黑盒与接口契约测试 (3)
     EquivalencePartitionCapability(),
     BoundaryValueCapability(),
+    ContractImpactCapability(),
+    # 3. 集成与系统并发测试 (3)
     HttpSqlIntegrationCapability(),
+    BusinessScenarioCapability(),
+    ConcurrencyIdempotencyCapability(),
+    # 4. 回归执行与需求验收 (2)
+    RegressionSuiteCapability(),
+    RequirementAcceptanceCapability(),
+    # 5. AI 能力与安全评测 (4)
     RagRecallCapability(),
     RagFaithfulnessCapability(),
     AgentToolAccuracyCapability(),
+    AgentTaskAndRedTeamCapability(),
 ]
 
 CAPABILITY_MAP: dict[str, BaseCapability] = {cap.meta.id: cap for cap in _REGISTERED_CAPABILITIES}
 
 
 def list_capabilities_meta() -> list[CapabilityMeta]:
-    """Return metadata for all registered atomic capabilities in UI display order."""
+    """Return metadata for all 16 registered atomic capabilities in lifecycle order."""
     return [cap.meta for cap in _REGISTERED_CAPABILITIES]
 
 

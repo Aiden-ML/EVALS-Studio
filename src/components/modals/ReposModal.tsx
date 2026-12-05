@@ -166,13 +166,8 @@ export const ReposModal: React.FC<{ onToast: (msg: string) => void }> = ({ onToa
   return (
     <MemphisModal open={open} onClose={closeModal} maxWidth="max-w-[1220px]" heightClass="h-[740px] max-h-[90vh]">
       {/* Header */}
-      <div className="h-[58px] px-5 bg-white border-b-2 border-ink flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-3">
-          <span className="text-base font-black text-ink">仓库管理</span>
-          <span className="text-xs font-semibold text-lightMuted">
-            绑定本地 Git 目录或 GitHub 远端 · 配置报告落盘目录
-          </span>
-        </div>
+      <div className="h-[54px] px-5 bg-white border-b-2 border-ink flex items-center justify-between shrink-0">
+        <span className="text-base font-black text-ink">仓库管理</span>
         <ModalCloseButton onClick={closeModal} />
       </div>
 
