@@ -250,3 +250,234 @@ def test_report_renderer_and_persistence(tmp_path: Path):
     saved = persist_report_file(md, str(tmp_path / "reports"), "order-service", "abc1234", "run-1")
     assert saved.exists()
     assert saved.read_text(encoding="utf-8") == md
+
+
+def test_unknown_capability_returns_404(client: TestClient):
+    res = client.post("/api/capabilities/cap-does-not-exist/run", json={"diffText": "+x = 1"})
+    assert res.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_guardrails_timeout_and_exception_isolation():
+    import asyncio
+    from app.capabilities.base import EvalContext, ModelEndpoint
+    from app.capabilities.registry import execute_capability
+    from app.core.guardrails import run_with_timeout
+
+    async def _slow_task():
+        await asyncio.sleep(5.0)
+        return "never"
+
+    res, err, _ms = await run_with_timeout(_slow_task, timeout_sec=0.05)
+    assert res is None
+    assert err is not None and "超时熔断" in err
+
+    async def _crashing_task():
+        raise RuntimeError("boom with sk-secret1234567890abcdef")
+
+    res2, err2, _ms2 = await run_with_timeout(_crashing_task, timeout_sec=1.0)
+    assert res2 is None
+    assert err2 is not None and "sk-secret1234567890abcdef" not in err2
+
+    ctx = EvalContext(
+        run_id="r-missing",
+        repo_id="repo-x",
+        repo_name="x",
+        primary_model=ModelEndpoint(name="m1"),
+    )
+    missing_res = await execute_capability("cap-unknown", ctx)
+    assert missing_res.status == "ERROR"
+
+
+def test_dual_review_dispute_and_partial_model_failure(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    call_idx = {"n": 0}
+
+    async def _dispute_chat(**kwargs):
+        call_idx["n"] += 1
+        if call_idx["n"] == 1:
+            payload = {
+                "summary": "A 发现并发风险",
+                "findings": [
+                    {"severity": "P1", "file_path": "a.py", "title": "锁顺序隐患", "description": "desc A", "suggestion": "fix A"}
+                ],
+            }
+        else:
+            payload = {
+                "summary": "B 发现空指针风险",
+                "findings": [
+                    {"severity": "P2", "file_path": "b.py", "title": "未判空访问", "description": "desc B", "suggestion": "fix B"}
+                ],
+            }
+        return {"ok": True, "content": json.dumps(payload, ensure_ascii=False), "reasoning": "", "latencyMs": 10, "usage": {}, "model": kwargs["model_name"], "error": None}
+
+    monkeypatch.setattr("app.capabilities.review_caps.chat_completion", _dispute_chat)
+    res = client.post(
+        "/api/capabilities/cap-dual/run",
+        json={"diffText": "+x = y.z", "primaryModel": "m-a", "candidateModels": ["m-b"]},
+    )
+    assert res.status_code == 200
+    r = res.json()["result"]
+    assert r["status"] == "WARN"
+    assert r["metrics"]["total_findings"] == 2
+    assert r["metrics"]["consensus_count"] == 0
+    assert r["metrics"]["disputed_count"] == 2
+    assert r["metrics"]["consensus_rate"] == 0.0
+
+    # Partial failure: reviewer A fails, reviewer B succeeds -> graceful degradation (no crash)
+    call_idx["n"] = 0
+
+    async def _partial_fail_chat(**kwargs):
+        call_idx["n"] += 1
+        if call_idx["n"] == 1:
+            return {"ok": False, "content": "", "reasoning": "", "latencyMs": 5, "usage": {}, "model": kwargs["model_name"], "error": "429 rate limited"}
+        return {
+            "ok": True,
+            "content": json.dumps({"summary": "B 正常完成", "findings": []}, ensure_ascii=False),
+            "reasoning": "",
+            "latencyMs": 12,
+            "usage": {},
+            "model": kwargs["model_name"],
+            "error": None,
+        }
+
+    monkeypatch.setattr("app.capabilities.review_caps.chat_completion", _partial_fail_chat)
+    res2 = client.post(
+        "/api/capabilities/cap-dual/run",
+        json={"diffText": "+x = 1", "primaryModel": "m-a", "candidateModels": ["m-b"]},
+    )
+    assert res2.status_code == 200
+    assert res2.json()["result"]["status"] == "PASS"
+
+
+@pytest.mark.asyncio
+async def test_declarative_http_assertions_pass_and_fail(monkeypatch: pytest.MonkeyPatch):
+    import httpx
+
+    class _FakeResp:
+        def __init__(self, status_code: int):
+            self.status_code = status_code
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def request(self, method: str, url: str, **kwargs):
+            return _FakeResp(200 if url.endswith("/ok") else 500)
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
+
+    suite = {
+        "testcases": [
+            {"name": "http-ok", "steps": [{"type": "http", "method": "GET", "url": "/ok", "expect_status": 200}]},
+            {"name": "http-fail", "steps": [{"type": "http", "method": "POST", "url": "/boom", "expect_status": 200}]},
+        ]
+    }
+    report = await execute_declarative_suite(suite, base_url="http://mock.local")
+    assert report["total"] == 2
+    assert report["passed"] == 1
+    assert report["failed"] == 1
+
+
+def test_full_chain_repo_commit_attachment_skill_and_custom_report_dir(
+    client: TestClient,
+    sample_local_git_repo: Path,
+    isolated_env: dict[str, Path],
+    tmp_path: Path,
+):
+    custom_dir = tmp_path / "custom_repo_reports"
+
+    # Put a project-local skill inside the sample git repo
+    skill_dir = sample_local_git_repo / ".skills" / "order-guard"
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: order-guard\ndescription: Order guard skill\n---\nAlways check balance >= 0.\n",
+        encoding="utf-8",
+    )
+
+    # 1. Bind real local repo with custom report dir
+    created = client.post(
+        "/api/repos",
+        json={
+            "name": "order-chain",
+            "type": "Local Git",
+            "address": str(sample_local_git_repo),
+            "customReportDir": str(custom_dir),
+        },
+    ).json()
+    repo = created["repo"]
+    sha = repo["commits"][0]["sha"]
+
+    # 2. Upload requirement attachment
+    att = client.post(
+        "/api/attachments",
+        data={"repoId": repo["id"]},
+        files={"file": ("order_req.md", b"# Order Req\nBalance must never go negative.", "text/markdown")},
+    ).json()
+
+    # 3. Run cap-lint referencing real repoId + commitSha + attachmentIds + persistReport
+    run_res = client.post(
+        "/api/capabilities/cap-lint/run",
+        json={
+            "repoId": repo["id"],
+            "branch": "feat/guard",
+            "commitSha": sha,
+            "attachmentIds": [att["id"]],
+            "persistReport": True,
+            "reportTemplateId": "rtpl-1",
+        },
+    )
+    assert run_res.status_code == 200
+    body = run_res.json()
+    assert body["result"]["metrics"]["changed_files_count"] >= 1
+    assert body["result"]["metrics"]["skills_loaded"] >= 1
+    assert body["reportPath"] is not None
+    saved_path = Path(body["reportPath"])
+    assert saved_path.exists()
+    assert custom_dir.resolve() in saved_path.parents
+
+
+def test_report_fallback_on_broken_jinja_and_json_extractor():
+    from app.services.llm_service import extract_json_block
+
+    # Broken Jinja2 template syntax falls back safely instead of crashing
+    rendered = render_report_markdown("{% invalid syntax {{ repo_name }}", {"repo_name": "demo"})
+    assert "模板回退渲染" in rendered
+
+    # JSON extractor edge cases
+    assert extract_json_block('{"a": 1}') == {"a": 1}
+    assert extract_json_block('Here is result:\n```json\n{"score": 0.9}\n```\nThanks!') == {"score": 0.9}
+    assert extract_json_block('前缀说明 {"items": [1, 2]} 结束') == {"items": [1, 2]}
+    assert extract_json_block("not json at all") is None
+
+
+def test_ai_judge_refuses_fail_open_on_malformed_output(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    async def _garbled_chat(**kwargs):
+        return {
+            "ok": True,
+            "content": "not valid json and no score",
+            "reasoning": "",
+            "latencyMs": 10,
+            "usage": {},
+            "model": kwargs["model_name"],
+            "error": None,
+        }
+
+    monkeypatch.setattr("app.capabilities.ai_eval_caps.chat_completion", _garbled_chat)
+    res = client.post(
+        "/api/capabilities/cap-rag-faith/run",
+        json={"diffText": "+prompt = 'x'", "primaryModel": "m1", "evalMode": "同步评测"},
+    )
+    assert res.status_code == 200
+    assert res.json()["result"]["status"] == "ERROR"

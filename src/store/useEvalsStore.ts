@@ -1225,7 +1225,7 @@ WHERE id IN (:sortedIds) FOR UPDATE;
         summaryText: idx === 0 ? `已完成 ${layer.length}/${layer.length}` : idx === 1 ? `进行中 1/${Math.max(1, layer.length)}` : '未执行',
         expanded: idx === 1,
         items: layer.map((cid, ci) => {
-          const cap = ATOMIC_CAPABILITIES.find((c) => c.id === cid);
+          const cap = s.capabilities.find((c) => c.id === cid);
           return {
             id: `${cid}-${ci}`,
             name: cap?.name || cid,

@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import time
+import uuid
 from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -138,11 +139,13 @@ async def run_single_capability(
         except Exception:
             pass
 
-    # Merge uploaded attachment texts if attachmentIds are provided
+    # Merge uploaded attachment texts scoped strictly to the active repository
     req_parts = [body.requirementsText.strip()] if body.requirementsText.strip() else []
     if body.attachmentIds:
-        atts = db.query(AttachmentDB).filter(AttachmentDB.id.in_(body.attachmentIds)).all()
-        for att in atts:
+        att_query = db.query(AttachmentDB).filter(AttachmentDB.id.in_(body.attachmentIds))
+        if repo_row is not None:
+            att_query = att_query.filter(AttachmentDB.repo_id == repo_row.id)
+        for att in att_query.all():
             if att.extracted_text:
                 req_parts.append(f"### 附件：{att.name}\n{att.extracted_text}")
 
@@ -164,7 +167,7 @@ async def run_single_capability(
                 )
             )
 
-    run_id = f"caprun-{int(time.time() * 1000)}"
+    run_id = f"caprun-{int(time.time() * 1000)}-{uuid.uuid4().hex[:6]}"
     ctx = EvalContext(
         run_id=run_id,
         repo_id=repo_row.id if repo_row else "standalone",

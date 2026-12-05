@@ -36,9 +36,10 @@ async def _judge_score(
     )
     if not res["ok"]:
         return None, "", [], res["error"]
-    parsed = extract_json_block(res["content"]) or {}
-    raw_score = parsed.get("score")
-    score = max(0.0, min(1.0, float(raw_score))) if isinstance(raw_score, (int, float)) else 0.85
+    parsed = extract_json_block(res["content"])
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("score"), (int, float)):
+        return None, "", [], "评委模型未返回有效结构化 score（拒绝 fail-open 放行）"
+    score = max(0.0, min(1.0, float(parsed["score"])))
     items = parsed.get("findings") if isinstance(parsed.get("findings"), list) else []
     return score, str(parsed.get("summary") or ""), items, None
 
