@@ -22,7 +22,7 @@ def _build_context_block(ctx: EvalContext) -> str:
         joined = "\n\n".join(ctx.skills_instructions[:4])
         parts.append(f"\n[Active Workspace Skills]\n{safe_truncate(joined, 2500)}")
     diff_body = ctx.diff_text.strip() or "(Empty diff — review repository metadata & requirements context)"
-    parts.append(f"\n[Git Diff]\n```diff\n{safe_truncate(diff_body, 10000)}\n```")
+    parts.append(f"\n[Git Diff]\n```diff\n{safe_truncate(diff_body, 8000)}\n```")
     return "\n".join(parts)
 
 
@@ -50,7 +50,7 @@ async def _single_reviewer_pass(
             {"role": "user", "content": prompt},
         ],
         temperature=0.15,
-        max_tokens=4096,
+        max_tokens=6144,
     )
     if not res["ok"]:
         return [], "", res["error"]
@@ -58,7 +58,10 @@ async def _single_reviewer_pass(
     if isinstance(parsed, dict):
         items = parsed.get("findings") if isinstance(parsed.get("findings"), list) else []
         return items, str(parsed.get("summary") or ""), None
-    return [], res["content"][:200], None
+    # Fallback when a reasoning model truncates mid-JSON: extract summary string if present
+    summary_match = re.search(r'"summary"\s*:\s*"([^"]+)"', res["content"])
+    fallback_summary = summary_match.group(1) if summary_match else res["content"][:200]
+    return [], fallback_summary, None
 
 
 class DualModelReviewCapability(BaseCapability):

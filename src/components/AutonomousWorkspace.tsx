@@ -15,12 +15,12 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { api } from '../api/client';
 import {
-  ATOMIC_CAPABILITIES,
   AtomicCapability,
   useEvalsStore,
 } from '../store/useEvalsStore';
-import { PixelDragGrip, ProviderIcon } from './icons/BrandAndPixelIcons';
+import { PixelDragGrip, PixelSpinner, ProviderIcon } from './icons/BrandAndPixelIcons';
 import { CapabilityMiniIcon, GitHubCommitList } from './shared/GitHubCommitList';
 import {
   cn,
@@ -55,6 +55,7 @@ export const AutonomousWorkspace: React.FC<{ onToast: (msg: string) => void }> =
   const reportTemplates = useEvalsStore((s) => s.reportTemplates);
   const repos = useEvalsStore((s) => s.repos);
   const models = useEvalsStore((s) => s.models);
+  const capabilities = useEvalsStore((s) => s.capabilities);
   const openModal = useEvalsStore((s) => s.openModal);
 
   const [expandedCats, setExpandedCats] = useState<Record<string, boolean>>({
@@ -66,9 +67,53 @@ export const AutonomousWorkspace: React.FC<{ onToast: (msg: string) => void }> =
   const [authorFilter, setAuthorFilter] = useState('ALL');
   const [commitQuery, setCommitQuery] = useState('');
   const [addingCandidateOpen, setAddingCandidateOpen] = useState(false);
+  const [runningCapId, setRunningCapId] = useState<string | null>(null);
+  const [lastCapRun, setLastCapRun] = useState<{
+    capId: string;
+    name: string;
+    status: string;
+    durationMs: number;
+    summary: string;
+    reportPath?: string | null;
+  } | null>(null);
 
   const selectedRepo = repos.find((r) => r.id === autoRunConfig.repoId) || repos[0];
   const enabledModels = models.filter((m) => m.enabled);
+
+  const handleQuickRunCapability = async (cap: AtomicCapability) => {
+    if (runningCapId) return;
+    setRunningCapId(cap.id);
+    try {
+      const res = await api.runCapability(cap.id, {
+        repoId: selectedRepo?.id,
+        branch: autoRunConfig.branch || selectedRepo?.branches?.[0] || 'main',
+        commitSha: autoRunConfig.commitSha || selectedRepo?.commits?.[0]?.sha || '',
+        primaryModel: autoRunConfig.primaryModel,
+        candidateModels: autoRunConfig.candidateModels,
+        evalMode: '交叉评测',
+        reportTemplateId: autoRunConfig.boundReportId || 'rtpl-1',
+        persistReport: true,
+      });
+      const r = res.result as {
+        status?: string;
+        duration_ms?: number;
+        summary?: string;
+      };
+      setLastCapRun({
+        capId: cap.id,
+        name: cap.name,
+        status: r.status || 'PASS',
+        durationMs: Number(r.duration_ms || 0),
+        summary: r.summary || '执行完成',
+        reportPath: res.reportPath,
+      });
+      onToast(`「${cap.name}」执行完成：${r.status || 'PASS'}（报告已落盘）`);
+    } catch (err) {
+      onToast(`单能力试跑失败：${err instanceof Error ? err.message : '后端异常'}`);
+    } finally {
+      setRunningCapId(null);
+    }
+  };
 
   const filteredCommits = useMemo(() => {
     const list = selectedRepo?.commits || [];
@@ -134,7 +179,7 @@ export const AutonomousWorkspace: React.FC<{ onToast: (msg: string) => void }> =
               <div className="flex-1 overflow-y-auto p-3 space-y-3">
                 {CATEGORIES.map((cat) => {
                   const isOpen = expandedCats[cat] ?? true;
-                  const items = ATOMIC_CAPABILITIES.filter((c) => c.category === cat);
+                  const items = capabilities.filter((c) => c.category === cat);
                   return (
                     <div key={cat} className="space-y-1.5">
                       <button
@@ -193,7 +238,24 @@ export const AutonomousWorkspace: React.FC<{ onToast: (msg: string) => void }> =
                                   </div>
                                 </div>
                               </div>
-                              <PixelDragGrip className="text-lightMuted shrink-0" />
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  title={`立即试跑「${cap.name}」`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleQuickRunCapability(cap);
+                                  }}
+                                  className="w-6 h-6 rounded-[6px] border border-transparent hover:border-ink hover:bg-yellow-soft flex items-center justify-center text-muted hover:text-ink transition-colors cursor-pointer"
+                                >
+                                  {runningCapId === cap.id ? (
+                                    <PixelSpinner size={12} />
+                                  ) : (
+                                    <Play className="w-3 h-3" />
+                                  )}
+                                </button>
+                                <PixelDragGrip className="text-lightMuted shrink-0" />
+                              </div>
                             </motion.div>
                           ))}
                         </div>
@@ -201,6 +263,44 @@ export const AutonomousWorkspace: React.FC<{ onToast: (msg: string) => void }> =
                     </div>
                   );
                 })}
+
+                {lastCapRun && (
+                  <div className="p-2.5 rounded-[10px] bg-canvas border-[1.5px] border-ink space-y-1 text-[11px]">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="font-black text-ink truncate">
+                        试跑：{lastCapRun.name}
+                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <span
+                          className={cn(
+                            'px-1.5 py-0.5 rounded-full text-[9.5px] font-black border border-ink',
+                            lastCapRun.status === 'PASS'
+                              ? 'bg-teal-soft text-ink'
+                              : lastCapRun.status === 'BLOCK' || lastCapRun.status === 'ERROR'
+                              ? 'bg-pink-soft text-ink'
+                              : 'bg-yellow-soft text-ink'
+                          )}
+                        >
+                          {lastCapRun.status}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setLastCapRun(null)}
+                          className="text-muted hover:text-ink cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                    <p className="text-[10.5px] text-muted leading-snug line-clamp-3">
+                      {lastCapRun.summary}
+                    </p>
+                    <div className="text-[9.5px] font-mono text-lightMuted truncate">
+                      耗时 {lastCapRun.durationMs}ms
+                      {lastCapRun.reportPath ? ` · 已落盘 ${lastCapRun.reportPath}` : ''}
+                    </div>
+                  </div>
+                )}
               </div>
             </Panel>
 
@@ -352,7 +452,7 @@ export const AutonomousWorkspace: React.FC<{ onToast: (msg: string) => void }> =
                         <div className="grid grid-cols-2 gap-2.5">
                           <AnimatePresence mode="popLayout">
                             {layerCapIds.map((cid, cIdx) => {
-                              const cap = ATOMIC_CAPABILITIES.find((c) => c.id === cid);
+                              const cap = capabilities.find((c) => c.id === cid);
                               if (!cap) return null;
                               return (
                                 <motion.div
