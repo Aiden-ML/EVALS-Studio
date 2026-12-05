@@ -13,6 +13,7 @@ __pycache__/
 # Local secrets & runtime data (NEVER commit API keys or local DB!)
 .env
 backend/.env
+backend/bin/
 backend/data/
 backend/workspaces/
 *.db

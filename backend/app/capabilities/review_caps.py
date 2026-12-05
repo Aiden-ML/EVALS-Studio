@@ -1,16 +1,18 @@
-"""Foundation review capabilities: dual-model cross-review, fact-checking, and code hygiene."""
+"""Category 1 capabilities: dual-model review, fact-checking, AST code hygiene, and security audit."""
 
 import asyncio
 import json
+from pathlib import Path
 import re
 from typing import Any
 
 from ..core.guardrails import safe_truncate, scan_secret_leaks
+from ..engines.static_engine import run_ast_lint_scan, run_security_static_audit
 from ..services.llm_service import chat_completion, extract_json_block
 from .base import BaseCapability, CapabilityMeta, CapabilityResult, EvalContext, Finding, ModelEndpoint
 
 
-def _build_context_block(ctx: EvalContext) -> str:
+def build_context_block(ctx: EvalContext) -> str:
     parts = [
         f"Repository: {ctx.repo_name} (branch: {ctx.branch}, commit: {ctx.commit_sha or 'HEAD'})",
         f"Commit message: {ctx.commit_message or '(none)'}",
@@ -21,7 +23,7 @@ def _build_context_block(ctx: EvalContext) -> str:
     if ctx.skills_instructions:
         joined = "\n\n".join(ctx.skills_instructions[:4])
         parts.append(f"\n[Active Workspace Skills]\n{safe_truncate(joined, 2500)}")
-    diff_body = ctx.diff_text.strip() or "(Empty diff — review repository metadata & requirements context)"
+    diff_body = ctx.diff_text.strip() or "(Empty diff — review repository context & requirements)"
     parts.append(f"\n[Git Diff]\n```diff\n{safe_truncate(diff_body, 8000)}\n```")
     return "\n".join(parts)
 
@@ -58,7 +60,6 @@ async def _single_reviewer_pass(
     if isinstance(parsed, dict):
         items = parsed.get("findings") if isinstance(parsed.get("findings"), list) else []
         return items, str(parsed.get("summary") or ""), None
-    # Fallback when a reasoning model truncates mid-JSON: extract summary string if present
     summary_match = re.search(r'"summary"\s*:\s*"([^"]+)"', res["content"])
     fallback_summary = summary_match.group(1) if summary_match else res["content"][:200]
     return [], fallback_summary, None
@@ -68,17 +69,17 @@ class DualModelReviewCapability(BaseCapability):
     meta = CapabilityMeta(
         id="cap-dual",
         name="双模型交叉审阅",
-        category="基础检查与审阅",
+        category="代码审阅与静态安全",
         iconKind="dual",
-        tag="AI 审阅",
+        tag="交叉审阅",
         dotColor="#0F172A",
-        description="并行调用双模型独立盲审代码变更，自动提炼共识缺陷并标记模型分歧项。",
+        description="双模型并行独立盲审代码变更，自动提炼共识缺陷并标记模型分歧。",
         supportsCrossEval=True,
         usesSandbox=False,
     )
 
     async def execute(self, ctx: EvalContext) -> CapabilityResult:
-        context_block = _build_context_block(ctx)
+        context_block = build_context_block(ctx)
         reviewer_a = ctx.primary_model
         reviewer_b = ctx.candidate_models[0] if ctx.candidate_models else ctx.primary_model
         logs = [f"Dual-review started: {reviewer_a.name} × {reviewer_b.name}"]
@@ -154,12 +155,12 @@ class DualModelReviewCapability(BaseCapability):
         has_blocker = any(f.severity == "P0" and f.consensus == "CONSENSUS" for f in findings)
         status = "BLOCK" if has_blocker else ("WARN" if findings else "PASS")
 
-        logs.append(f"Reviewer A ({reviewer_a.name}): {len(items_a)} items; Reviewer B ({reviewer_b.name}): {len(items_b)} items")
-        logs.append(f"Cross-review consensus rate: {consensus_rate}% ({consensus_cnt}/{total_cnt})")
+        logs.append(f"Reviewer A ({reviewer_a.name}): {len(items_a)}; Reviewer B ({reviewer_b.name}): {len(items_b)}")
+        logs.append(f"Consensus rate: {consensus_rate}% ({consensus_cnt}/{total_cnt})")
 
         summary = (
-            f"双模型（{reviewer_a.name} × {reviewer_b.name}）共检出 {total_cnt} 项问题"
-            f"（共识 {consensus_cnt} 项，分歧 {total_cnt - consensus_cnt} 项，一致性 {consensus_rate}%）。"
+            f"双模型（{reviewer_a.name} × {reviewer_b.name}）检出 {total_cnt} 项问题"
+            f"（共识 {consensus_cnt}，分歧 {total_cnt - consensus_cnt}，一致性 {consensus_rate}%）。"
         )
         if sum_a:
             summary += f" {sum_a}"
@@ -185,11 +186,11 @@ class FactCheckCapability(BaseCapability):
     meta = CapabilityMeta(
         id="cap-fact",
         name="Fact-Check 核验",
-        category="基础检查与审阅",
+        category="代码审阅与静态安全",
         iconKind="check",
         tag="事实核验",
         dotColor="#86CCCA",
-        description="对照原始 Git Diff 与需求文档复核审阅结论，剔除 AI 幻觉与误报。",
+        description="对照原始 Git Diff 与需求文档复核审阅结论，剔除误报与幻觉。",
         supportsCrossEval=True,
         usesSandbox=False,
     )
@@ -197,12 +198,11 @@ class FactCheckCapability(BaseCapability):
     async def execute(self, ctx: EvalContext) -> CapabilityResult:
         logs = ["Fact-Check verification started"]
         if not ctx.prior_findings:
-            logs.append("No upstream findings to fact-check; running baseline claim verification.")
             return CapabilityResult(
                 capability_id=self.meta.id,
                 capability_name=self.meta.name,
                 status="PASS",
-                summary="上游审阅无待核验的高危缺陷，事实核验直接通过。",
+                summary="上游审阅无待核验高危缺陷，事实核验通过。",
                 metrics={"verified_count": 0, "dismissed_false_positives": 0},
                 logs=logs,
             )
@@ -214,7 +214,7 @@ class FactCheckCapability(BaseCapability):
             "Mark each finding as VERIFIED (grounded in diff) or DISMISSED (hallucinated/false positive).\n"
             'Return JSON only: {"verified_ids": [...], "dismissed_ids": [...], "summary": "Chinese summary"}\n\n'
             f"[Prior Findings]\n{claims_json}\n\n"
-            f"{_build_context_block(ctx)}"
+            f"{build_context_block(ctx)}"
         )
         res = await chat_completion(
             model_name=checker.name,
@@ -226,7 +226,7 @@ class FactCheckCapability(BaseCapability):
                 {"role": "user", "content": prompt},
             ],
             temperature=0.1,
-            max_tokens=1000,
+            max_tokens=2048,
         )
         if not res["ok"]:
             return CapabilityResult(
@@ -249,7 +249,7 @@ class FactCheckCapability(BaseCapability):
 
         dismissed_cnt = len(ctx.prior_findings) - len(verified_findings)
         has_p0 = any(f.severity == "P0" for f in verified_findings)
-        logs.append(f"Verified {len(verified_findings)} findings, dismissed {dismissed_cnt} false positives.")
+        logs.append(f"Verified {len(verified_findings)}, dismissed {dismissed_cnt} false positives.")
 
         return CapabilityResult(
             capability_id=self.meta.id,
@@ -257,7 +257,7 @@ class FactCheckCapability(BaseCapability):
             status="BLOCK" if has_p0 else ("WARN" if verified_findings else "PASS"),
             summary=str(
                 parsed.get("summary")
-                or f"事实核验完成：确认真实有效缺陷 {len(verified_findings)} 项，剔除误报 {dismissed_cnt} 项。"
+                or f"事实核验完成：确认有效缺陷 {len(verified_findings)} 项，剔除误报 {dismissed_cnt} 项。"
             ),
             metrics={
                 "verified_count": len(verified_findings),
@@ -271,21 +271,21 @@ class FactCheckCapability(BaseCapability):
 class CodeHygieneCapability(BaseCapability):
     meta = CapabilityMeta(
         id="cap-lint",
-        name="代码规范卫生",
-        category="基础检查与审阅",
+        name="代码规范与死代码",
+        category="代码审阅与静态安全",
         iconKind="code",
-        tag="Lint",
+        tag="静态分析",
         dotColor="#0F172A",
-        description="执行确定性密钥扫描、调试残留/死代码排查，并自动加载 .skills/ 补充规则。",
+        description="调用底层 AST 静态分析引擎检测代码规范与死代码，并扫描密钥泄露与调试残留。",
         supportsCrossEval=False,
         usesSandbox=False,
     )
 
     async def execute(self, ctx: EvalContext) -> CapabilityResult:
-        logs = ["Running deterministic static hygiene & secret leak checks"]
+        logs = ["Running industrial AST lint scan + secret leak & debug residue check"]
         findings: list[Finding] = []
 
-        # 1. Deterministic secret leak check
+        # 1. Secret leak scan on diff
         secret_hits = scan_secret_leaks(ctx.diff_text)
         for idx, hit in enumerate(secret_hits):
             findings.append(
@@ -295,20 +295,20 @@ class CodeHygieneCapability(BaseCapability):
                     severity="P0",
                     file_path="(diff)",
                     title="疑似硬编码敏感密钥/凭据泄露",
-                    description=f"Diff 第 {hit['line']} 行匹配到敏感密钥特征，存在泄漏风险。",
+                    description=f"Diff 第 {hit['line']} 行匹配到敏感凭据特征。",
                     evidence=hit["snippet"],
-                    suggestion="立即将密钥迁移至环境变量 (.env) 并轮换已暴露凭据。",
+                    suggestion="迁移至环境变量 (.env) 并立即轮换密钥。",
                     consensus="VERIFIED",
                 )
             )
 
-        # 2. Deterministic debug/TODO residue check on added lines
+        # 2. Debug residue scan on added lines
         debug_pattern = re.compile(r"\b(console\.log|debugger|pdb\.set_trace|breakpoint\()\b")
-        debug_hits = 0
-        for line in ctx.diff_text.splitlines():
-            if line.startswith("+") and not line.startswith("+++") and debug_pattern.search(line):
-                debug_hits += 1
-
+        debug_hits = sum(
+            1
+            for line in ctx.diff_text.splitlines()
+            if line.startswith("+") and not line.startswith("+++") and debug_pattern.search(line)
+        )
         if debug_hits > 0:
             findings.append(
                 Finding(
@@ -317,30 +317,136 @@ class CodeHygieneCapability(BaseCapability):
                     severity="P2",
                     file_path="(diff)",
                     title=f"发现 {debug_hits} 处调试代码残留",
-                    description="新增代码行中包含 console.log / debugger / breakpoint 等调试语句。",
-                    suggestion="合并前清理调试输出，改用结构化日志记录器。",
+                    description="新增代码中存在 console.log / debugger / breakpoint 语句。",
+                    suggestion="合并前移除调试代码。",
                     consensus="VERIFIED",
                 )
             )
 
-        skills_count = len(ctx.skills_instructions)
-        logs.append(f"Secret leaks: {len(secret_hits)}, debug residues: {debug_hits}, loaded skills: {skills_count}")
+        # 3. Industrial AST lint scan on local repository path if available
+        ast_issue_count = 0
+        if ctx.repo_type == "Local Git" and ctx.repo_address and Path(ctx.repo_address).exists():
+            scan_root = Path(ctx.repo_address)
+            # Prefer scanning backend/app or src if present to stay focused
+            py_target = scan_root / "backend" / "app" if (scan_root / "backend" / "app").exists() else scan_root
+            lint_res = await run_ast_lint_scan(py_target)
+            if lint_res["ok"]:
+                ast_issue_count = int(lint_res.get("total", 0))
+                logs.append(f"AST static engine scanned {py_target.name}: {ast_issue_count} issues")
+                for idx, issue in enumerate(lint_res["issues"][:10]):
+                    findings.append(
+                        Finding(
+                            id=f"lint-ast-{idx + 1}",
+                            capability_id=self.meta.id,
+                            severity="P2",
+                            file_path=f"{Path(issue['file']).name}:{issue['line']}",
+                            title=f"[{issue['code']}] {issue['message']}",
+                            description=issue["message"],
+                            suggestion="按规范修复静态分析提示或移除未使用符号。",
+                            consensus="VERIFIED",
+                        )
+                    )
 
+        skills_count = len(ctx.skills_instructions)
+        logs.append(f"Secret leaks: {len(secret_hits)}, debug residues: {debug_hits}, AST issues: {ast_issue_count}")
         status = "BLOCK" if secret_hits else ("WARN" if findings else "PASS")
         return CapabilityResult(
             capability_id=self.meta.id,
             capability_name=self.meta.name,
             status=status,  # type: ignore[arg-type]
             summary=(
-                f"静态规范扫描完成：敏感密钥泄露 {len(secret_hits)} 处，调试残留 {debug_hits} 处"
-                f"（已加载 {skills_count} 项本地 Skill 规范）。"
+                f"静态分析完成：AST 规范告警 {ast_issue_count} 处，密钥泄露 {len(secret_hits)} 处，"
+                f"调试残留 {debug_hits} 处（已载入 {skills_count} 项 Skill）。"
             ),
             metrics={
+                "ast_lint_issues": ast_issue_count,
                 "secret_leaks": len(secret_hits),
                 "debug_residues": debug_hits,
                 "changed_files_count": len(ctx.changed_files),
                 "skills_loaded": skills_count,
             },
+            findings=findings,
+            logs=logs,
+        )
+
+
+class SecurityAuditCapability(BaseCapability):
+    meta = CapabilityMeta(
+        id="cap-sec",
+        name="安全漏洞与鉴权审计",
+        category="代码审阅与静态安全",
+        iconKind="shield",
+        tag="安全审计",
+        dotColor="#DC2626",
+        description="结合工业级静态安全扫描引擎与越权逻辑审查，排查注入、弱加密与未鉴权裸奔接口。",
+        supportsCrossEval=True,
+        usesSandbox=False,
+    )
+
+    async def execute(self, ctx: EvalContext) -> CapabilityResult:
+        logs = ["Running industrial static security audit + auth boundary check"]
+        findings: list[Finding] = []
+        static_count = 0
+
+        # 1. Industrial static security scanner on local repo
+        if ctx.repo_type == "Local Git" and ctx.repo_address and Path(ctx.repo_address).exists():
+            scan_root = Path(ctx.repo_address)
+            py_target = scan_root / "backend" / "app" if (scan_root / "backend" / "app").exists() else scan_root
+            sec_res = await run_security_static_audit(py_target)
+            if sec_res["ok"]:
+                static_count = int(sec_res.get("total", 0))
+                logs.append(f"Static security engine found {static_count} alerts on {py_target.name}")
+                for idx, it in enumerate(sec_res["issues"][:12]):
+                    findings.append(
+                        Finding(
+                            id=f"sec-static-{idx + 1}",
+                            capability_id=self.meta.id,
+                            severity=it["severity"],  # type: ignore[arg-type]
+                            file_path=f"{Path(it['file']).name}:{it['line']}",
+                            title=f"[{it['test_id']}] {it['message']}",
+                            description=it["message"],
+                            evidence=it["code_snippet"],
+                            suggestion="遵循 OWASP 安全编码规范修复该高危调用。",
+                            consensus="VERIFIED",
+                        )
+                    )
+
+        # 2. Semantic auth/injection review on diff when diff text is present
+        if ctx.diff_text.strip():
+            items, _summ, err = await _single_reviewer_pass(
+                ctx.primary_model,
+                "OWASP Top 10 security vulnerabilities, SQL/command injection, SSRF, IDOR, and unauthenticated exposed API endpoints",
+                build_context_block(ctx),
+            )
+            if err:
+                logs.append(f"Semantic security review skipped: {err}")
+            else:
+                for idx, it in enumerate(items):
+                    sev = str(it.get("severity") or "P1").upper()
+                    if sev not in ("P0", "P1", "P2", "INFO"):
+                        sev = "P1"
+                    findings.append(
+                        Finding(
+                            id=f"sec-llm-{idx + 1}",
+                            capability_id=self.meta.id,
+                            severity=sev,  # type: ignore[arg-type]
+                            file_path=str(it.get("file_path") or ""),
+                            title=str(it.get("title") or f"安全风险 #{idx + 1}"),
+                            description=str(it.get("description") or ""),
+                            evidence=str(it.get("evidence") or ""),
+                            suggestion=str(it.get("suggestion") or ""),
+                            consensus="SINGLE",
+                        )
+                    )
+
+        has_p0 = any(f.severity == "P0" for f in findings)
+        status = "BLOCK" if has_p0 else ("WARN" if findings else "PASS")
+        return CapabilityResult(
+            capability_id=self.meta.id,
+            capability_name=self.meta.name,
+            status=status,  # type: ignore[arg-type]
+            summary=f"安全审计完成：静态安全扫描告警 {static_count} 处，累计检出安全与鉴权风险 {len(findings)} 项。",
+            metrics={"static_security_alerts": static_count, "total_security_findings": len(findings)},
             findings=findings,
             logs=logs,
         )

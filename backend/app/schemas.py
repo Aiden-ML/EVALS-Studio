@@ -218,8 +218,8 @@ class SkillItemOut(BaseModel):
 class AtomicCapabilityOut(BaseModel):
     id: str
     name: str
-    category: Literal["基础检查与审阅", "黑白盒与传统集成", "AI 能力评测"]
-    iconKind: Literal["dual", "check", "code", "partition", "boundary", "db", "rag", "bars"]
+    category: str
+    iconKind: str
     tag: str
     dotColor: str
     description: str = ""

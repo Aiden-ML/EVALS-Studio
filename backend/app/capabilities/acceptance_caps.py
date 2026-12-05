@@ -1,0 +1,215 @@
+"""Category 4 capabilities: isolated regression test suite runner and PRD/AC requirement acceptance."""
+
+import json
+from pathlib import Path
+import shutil
+import sys
+
+from ..core.guardrails import safe_truncate
+from ..services.llm_service import chat_completion, extract_json_block
+from ..services.sandbox_service import checkout_readonly_worktree, run_in_sandbox
+from .base import BaseCapability, CapabilityMeta, CapabilityResult, EvalContext, Finding
+
+
+def _detect_regression_command(workdir: Path) -> tuple[list[str], Path, str] | None:
+    """Detect the repository's native test suite runner command."""
+    # Python pytest under repo root or backend/
+    for candidate_root in (workdir, workdir / "backend"):
+        if (candidate_root / "tests").exists() or (candidate_root / "pytest.ini").exists():
+            py_exec = sys.executable
+            return [py_exec, "-m", "pytest", "-q"], candidate_root, "pytest"
+
+    # Node.js package.json test script
+    pkg = workdir / "package.json"
+    if pkg.exists():
+        try:
+            data = json.loads(pkg.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(data.get("scripts"), dict) and data["scripts"].get("test"):
+                npm_bin = shutil.which("npm") or "npm"
+                return [npm_bin, "test"], workdir, "npm-test"
+        except Exception:
+            pass
+
+    # Go tests
+    if (workdir / "go.mod").exists() and shutil.which("go"):
+        return ["go", "test", "./..."], workdir, "go-test"
+
+    return None
+
+
+class RegressionSuiteCapability(BaseCapability):
+    meta = CapabilityMeta(
+        id="cap-regression",
+        name="存量测试沙箱回归",
+        category="回归执行与需求验收",
+        iconKind="regression",
+        tag="回归执行",
+        dotColor="#10B981",
+        description="检出只读工作树并在隔离沙箱中真实运行仓库已有测试套件，防止改动破坏历史功能。",
+        supportsCrossEval=False,
+        usesSandbox=True,
+    )
+
+    async def execute(self, ctx: EvalContext) -> CapabilityResult:
+        logs = ["Starting isolated regression suite execution"]
+        if ctx.repo_type != "Local Git" or not ctx.repo_address or not Path(ctx.repo_address).exists():
+            return CapabilityResult(
+                capability_id=self.meta.id,
+                capability_name=self.meta.name,
+                status="SKIPPED",
+                summary="仅本地 Git 仓库支持直接检出工作树执行存量回归测试。",
+                metrics={"executed": False},
+                logs=logs + ["Skipped: local repository path unavailable"],
+            )
+
+        async with checkout_readonly_worktree(ctx.repo_address, ctx.commit_sha or "HEAD") as (wt_dir, ok):
+            target_root = wt_dir if ok else Path(ctx.repo_address)
+            detected = _detect_regression_command(target_root)
+            if not detected:
+                return CapabilityResult(
+                    capability_id=self.meta.id,
+                    capability_name=self.meta.name,
+                    status="SKIPPED",
+                    summary="未在仓库中探测到标准存量测试套件（pytest / npm test / go test）。",
+                    metrics={"executed": False, "worktree_isolated": ok},
+                    logs=logs + ["No native test suite detected"],
+                )
+
+            cmd, run_cwd, framework = detected
+            logs.append(f"Detected native framework `{framework}`; executing in isolated workdir")
+            exec_res = await run_in_sandbox(
+                cmd,
+                run_cwd,
+                timeout_sec=float(ctx.extra_params.get("timeout_sec", 90.0)),
+                prefer_docker=bool(ctx.extra_params.get("prefer_docker", False)),
+            )
+            logs.append(f"Runner mode={exec_res.mode}, exit_code={exec_res.exit_code}, duration={exec_res.duration_ms}ms")
+
+            findings: list[Finding] = []
+            if not exec_res.ok:
+                findings.append(
+                    Finding(
+                        id="reg-fail-1",
+                        capability_id=self.meta.id,
+                        severity="P0",
+                        file_path=f"({framework})",
+                        title=f"存量回归测试套件失败（exit={exec_res.exit_code}）",
+                        description="本次变更导致仓库原有自动化测试未通过。",
+                        evidence=(exec_res.stdout + "\n" + exec_res.stderr).strip()[:1200],
+                        suggestion="根据失败断言定位回归破坏点并修复。",
+                        consensus="VERIFIED",
+                    )
+                )
+
+            return CapabilityResult(
+                capability_id=self.meta.id,
+                capability_name=self.meta.name,
+                status="PASS" if exec_res.ok else "BLOCK",
+                summary=(
+                    f"存量测试套件（{framework}）在隔离环境运行"
+                    f"{'全部通过' if exec_res.ok else f'失败（退出码 {exec_res.exit_code}）'}（耗时 {exec_res.duration_ms}ms）。"
+                ),
+                metrics={
+                    "executed": True,
+                    "framework": framework,
+                    "exit_code": exec_res.exit_code,
+                    "runner_mode": exec_res.mode,
+                    "worktree_isolated": ok,
+                },
+                findings=findings,
+                logs=logs,
+                raw_output=(exec_res.stdout + "\n" + exec_res.stderr)[:6000],
+            )
+
+
+class RequirementAcceptanceCapability(BaseCapability):
+    meta = CapabilityMeta(
+        id="cap-acceptance",
+        name="需求验收核验 (AC)",
+        category="回归执行与需求验收",
+        iconKind="checklist",
+        tag="验收核验",
+        dotColor="#10B981",
+        description="逐条对照上传的 PRD/需求文档与代码变更，输出验收点完成度矩阵（已实现/遗漏/偏离）。",
+        supportsCrossEval=True,
+        usesSandbox=False,
+    )
+
+    async def execute(self, ctx: EvalContext) -> CapabilityResult:
+        logs = ["Running PRD / Acceptance Criteria (AC) alignment audit"]
+        if not ctx.requirements_text.strip() and not ctx.commit_message.strip():
+            return CapabilityResult(
+                capability_id=self.meta.id,
+                capability_name=self.meta.name,
+                status="WARN",
+                summary="未上传需求文档或 PR 描述，建议挂载 PRD 附件后执行逐条验收核验。",
+                metrics={"criteria_total": 0, "criteria_met": 0, "coverage_pct": 0.0},
+                logs=logs,
+            )
+
+        prompt = (
+            "You are a Product Acceptance QA Lead. Extract concrete Acceptance Criteria (AC) from the uploaded requirements / commit description "
+            "and verify each criterion against the actual Git Diff.\n"
+            'Return JSON only: {"summary": "Chinese summary", "criteria": [{"id": "AC-1", "requirement": "...", "status": "MET|MISSING|PARTIAL", "note": "..."}], '
+            '"findings": [{"severity": "P0|P1|P2", "file_path": "...", "title": "...", "description": "...", "suggestion": "..."}]}\n\n'
+            f"[Requirements / PRD]\n{safe_truncate(ctx.requirements_text or ctx.commit_message, 5000)}\n\n"
+            f"[Git Diff]\n```diff\n{safe_truncate(ctx.diff_text or '(no diff)', 8000)}\n```"
+        )
+        res = await chat_completion(
+            model_name=ctx.primary_model.name,
+            provider=ctx.primary_model.provider,
+            api_key=ctx.primary_model.api_key,
+            base_url=ctx.primary_model.base_url,
+            messages=[
+                {"role": "system", "content": "Output valid JSON only. Use concise Chinese."},
+                {"role": "user", "content": prompt},
+            ],
+            temperature=0.15,
+            max_tokens=4096,
+        )
+        if not res["ok"]:
+            return CapabilityResult(
+                capability_id=self.meta.id,
+                capability_name=self.meta.name,
+                status="ERROR",
+                summary=f"需求验收核验失败：{res['error']}",
+                logs=logs + [f"Error: {res['error']}"],
+            )
+
+        parsed = extract_json_block(res["content"]) or {}
+        criteria = parsed.get("criteria") if isinstance(parsed.get("criteria"), list) else []
+        total = len(criteria)
+        met = sum(1 for c in criteria if isinstance(c, dict) and str(c.get("status", "")).upper() == "MET")
+        missing = sum(1 for c in criteria if isinstance(c, dict) and str(c.get("status", "")).upper() == "MISSING")
+        coverage = round((met / total) * 100, 1) if total > 0 else 100.0
+
+        findings: list[Finding] = []
+        for idx, c in enumerate(criteria):
+            if not isinstance(c, dict):
+                continue
+            st = str(c.get("status") or "").upper()
+            if st in ("MISSING", "PARTIAL"):
+                findings.append(
+                    Finding(
+                        id=f"ac-{idx + 1}",
+                        capability_id=self.meta.id,
+                        severity="P0" if st == "MISSING" else "P1",
+                        file_path="(PRD/AC)",
+                        title=f"验收点未完整实现 [{c.get('id', idx + 1)}]：{c.get('requirement', '')}",
+                        description=str(c.get("note") or ""),
+                        suggestion="补齐对应需求逻辑与边界处理后重新提交验收。",
+                        consensus="SINGLE",
+                    )
+                )
+
+        status = "BLOCK" if missing > 0 else ("WARN" if findings else "PASS")
+        return CapabilityResult(
+            capability_id=self.meta.id,
+            capability_name=self.meta.name,
+            status=status,  # type: ignore[arg-type]
+            summary=str(parsed.get("summary") or f"核验 {total} 项需求验收点：已满足 {met}，遗漏 {missing}（达标率 {coverage}%）。"),
+            metrics={"criteria_total": total, "criteria_met": met, "criteria_missing": missing, "coverage_pct": coverage},
+            findings=findings,
+            logs=logs,
+            raw_output=json.dumps(criteria, ensure_ascii=False),
+        )
