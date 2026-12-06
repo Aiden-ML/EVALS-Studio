@@ -246,9 +246,21 @@ interface EvalsState {
   autoHierarchyMode: '2级' | '3级' | '4级' | '自定义';
   setAutoHierarchyMode: (m: '2级' | '3级' | '4级' | '自定义') => void;
   autoLayers: string[][];
+  autoActiveTemplateId: string | null;
+  autoDirty: boolean;
+  autoFailFast: boolean;
+  setAutoFailFast: (v: boolean) => void;
+  markAutoClean: () => void;
+  setAutoLayers: (layers: string[][], markDirty?: boolean) => void;
   addCapToAutoLayer: (layerIdx: number, capId: string) => void;
+  addCapsToAutoLayer: (layerIdx: number, capIds: string[]) => void;
+  addNewAutoLayerWithCaps: (capIds?: string[], insertAtIdx?: number) => void;
+  removeAutoLayer: (layerIdx: number) => void;
   removeCapFromAutoLayer: (layerIdx: number, capIdx: number) => void;
+  mergeCapIntoAutoLayer: (fromLayerIdx: number, capId: string, toLayerIdx: number) => void;
+  extractCapToNewAutoLayer: (fromLayerIdx: number, capId: string, insertAtIdx: number) => void;
   loadTemplateIntoAuto: (tplId: string) => void;
+  resetAutoCanvas: () => void;
   autoRunConfig: {
     evalName: string;
     primaryModel: string;
@@ -844,38 +856,157 @@ WHERE id IN (:sortedIds) FOR UPDATE;
       while (next.length < targetCount) next.push([]);
       return { autoHierarchyMode: mode, autoLayers: next.slice(0, targetCount) };
     }),
-  autoLayers: [
-    ['cap-dual', 'cap-lint'],
-    ['cap-eq', 'cap-sql', 'cap-rag-faith'],
-    ['cap-fact'],
-  ],
+  autoLayers: [['cap-dual']],
+  autoActiveTemplateId: null,
+  autoDirty: false,
+  autoFailFast: true,
+  setAutoFailFast: (v) => set({ autoFailFast: v, autoDirty: true }),
+  markAutoClean: () => set({ autoDirty: false }),
+  setAutoLayers: (layers, markDirty = true) =>
+    set((s) => ({
+      autoLayers: layers.length > 0 ? layers : [[]],
+      autoDirty: markDirty ? true : s.autoDirty,
+    })),
   addCapToAutoLayer: (layerIdx, capId) =>
-    set((s) => ({
-      autoLayers: s.autoLayers.map((layer, idx) =>
-        idx === layerIdx && !layer.includes(capId) ? [...layer, capId] : layer
-      ),
-    })),
+    set((s) => {
+      // Globally unique across all stages: remove from any other stage first
+      const cleaned = s.autoLayers.map((layer) => layer.filter((id) => id !== capId));
+      const next = cleaned.map((layer, idx) =>
+        idx === layerIdx ? [...layer, capId] : layer
+      );
+      return { autoLayers: next, autoDirty: true };
+    }),
+  addCapsToAutoLayer: (layerIdx, capIds) =>
+    set((s) => {
+      if (capIds.length === 0) return s;
+      const incoming = new Set(capIds);
+      const cleaned = s.autoLayers.map((layer, idx) =>
+        idx === layerIdx ? layer : layer.filter((id) => !incoming.has(id))
+      );
+      const next = cleaned.map((layer, idx) => {
+        if (idx !== layerIdx) return layer;
+        const merged = [...layer];
+        capIds.forEach((cid) => {
+          if (!merged.includes(cid)) merged.push(cid);
+        });
+        return merged;
+      });
+      return { autoLayers: next, autoDirty: true };
+    }),
+  addNewAutoLayerWithCaps: (capIds = [], insertAtIdx) =>
+    set((s) => {
+      const incoming = new Set(capIds);
+      const cleaned = s.autoLayers.map((layer) => layer.filter((id) => !incoming.has(id)));
+      const next = [...cleaned];
+      if (typeof insertAtIdx === 'number' && insertAtIdx >= 0 && insertAtIdx <= next.length) {
+        next.splice(insertAtIdx, 0, [...capIds]);
+      } else {
+        next.push([...capIds]);
+      }
+      return {
+        autoLayers: next,
+        autoDirty: true,
+      };
+    }),
+  removeAutoLayer: (layerIdx) =>
+    set((s) => {
+      if (s.autoLayers.length <= 1) {
+        return { autoLayers: [[]], autoDirty: true };
+      }
+      return {
+        autoLayers: s.autoLayers.filter((_, i) => i !== layerIdx),
+        autoDirty: true,
+      };
+    }),
   removeCapFromAutoLayer: (layerIdx, capIdx) =>
-    set((s) => ({
-      autoLayers: s.autoLayers.map((layer, idx) =>
+    set((s) => {
+      const updated = s.autoLayers.map((layer, idx) =>
         idx === layerIdx ? layer.filter((_, i) => i !== capIdx) : layer
-      ),
-    })),
+      );
+      const compacted =
+        updated.length > 1 ? updated.filter((l) => l.length > 0) : updated;
+      return {
+        autoLayers: compacted.length > 0 ? compacted : [[]],
+        autoDirty: true,
+      };
+    }),
+  mergeCapIntoAutoLayer: (fromLayerIdx, capId, toLayerIdx) =>
+    set((s) => {
+      if (fromLayerIdx === toLayerIdx) return s;
+      const next = s.autoLayers.map((layer, idx) => {
+        if (idx === fromLayerIdx) return layer.filter((id) => id !== capId);
+        if (idx === toLayerIdx) return layer.includes(capId) ? layer : [...layer, capId];
+        return layer;
+      });
+      const compacted = next.filter((l) => l.length > 0);
+      return {
+        autoLayers: compacted.length > 0 ? compacted : [[]],
+        autoDirty: true,
+      };
+    }),
+  extractCapToNewAutoLayer: (fromLayerIdx, capId, insertAtIdx) =>
+    set((s) => {
+      const sourceLayer = s.autoLayers[fromLayerIdx];
+      if (!sourceLayer || !sourceLayer.includes(capId)) return s;
+      // Avoid no-op dropping a single-item stage right next to itself
+      if (
+        sourceLayer.length === 1 &&
+        (insertAtIdx === fromLayerIdx || insertAtIdx === fromLayerIdx + 1)
+      ) {
+        return s;
+      }
+      const next = s.autoLayers.map((l) => [...l]);
+      next[fromLayerIdx] = next[fromLayerIdx].filter((id) => id !== capId);
+      const sourceEmptied = next[fromLayerIdx].length === 0;
+      let targetIdx = insertAtIdx;
+      if (sourceEmptied) {
+        next.splice(fromLayerIdx, 1);
+        if (targetIdx > fromLayerIdx) targetIdx -= 1;
+      }
+      targetIdx = Math.max(0, Math.min(next.length, targetIdx));
+      next.splice(targetIdx, 0, [capId]);
+      return {
+        autoLayers: next.length > 0 ? next : [[]],
+        autoDirty: true,
+      };
+    }),
   loadTemplateIntoAuto: (tplId) =>
     set((s) => {
       const tpl = s.evalTemplates.find((t) => t.id === tplId);
       if (!tpl) return s;
+      // Globally deduplicate when loading template
+      const seen = new Set<string>();
+      const cleanLayers = tpl.layers
+        .map((l) =>
+          l.filter((cid) => {
+            if (seen.has(cid)) return false;
+            seen.add(cid);
+            return true;
+          })
+        )
+        .filter((l) => l.length > 0);
       return {
         autoHierarchyMode: tpl.hierarchyMode,
-        autoLayers: tpl.layers.map((l) => [...l]),
+        autoLayers: cleanLayers.length > 0 ? cleanLayers : [[]],
+        autoActiveTemplateId: tpl.id,
+        autoDirty: false,
         autoRunConfig: {
           ...s.autoRunConfig,
           evalName: `${tpl.name} · 自主评测`,
-          primaryModel: tpl.primaryModel,
-          candidateModels: [...tpl.candidateModels],
-          boundReportId: tpl.boundReportTemplateId,
+          primaryModel: tpl.primaryModel || s.autoRunConfig.primaryModel,
+          candidateModels:
+            tpl.candidateModels.length > 0
+              ? [...tpl.candidateModels]
+              : s.autoRunConfig.candidateModels,
+          boundReportId: tpl.boundReportTemplateId || s.autoRunConfig.boundReportId,
         },
       };
+    }),
+  resetAutoCanvas: () =>
+    set({
+      autoLayers: [[]],
+      autoActiveTemplateId: null,
+      autoDirty: false,
     }),
   autoRunConfig: {
     evalName: '',
@@ -891,6 +1022,7 @@ WHERE id IN (:sortedIds) FOR UPDATE;
   startAutonomousEval: () => {
     const s = get();
     const repo = s.repos.find((r) => r.id === s.autoRunConfig.repoId) || s.repos[0];
+    if (!repo) return;
     const totalCards = Math.max(3, s.autoLayers.reduce((acc, l) => acc + l.length, 0) + 1);
     const newTaskId = 'task-' + Date.now();
     const newTask: TaskRecord = {

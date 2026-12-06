@@ -11,7 +11,7 @@ export type ProviderId =
   | 'openai'
   | 'custom';
 
-/** Exact 3x3 mosaic Pixel Logo from Penpot */
+/** 3x3 mosaic Pixel Logo */
 export const PixelLogo: React.FC<{ accent?: 'pink' | 'yellow' }> = ({ accent = 'pink' }) => (
   <div
     className="w-8 h-8 rounded-[6px] border-2 border-ink flex items-center justify-center relative shrink-0 transition-colors duration-300 shadow-memphis-sm"
@@ -30,7 +30,7 @@ export const PixelLogo: React.FC<{ accent?: 'pink' | 'yellow' }> = ({ accent = '
   </div>
 );
 
-/** Exact 12x12 Pixel Magnifying Glass with lens glint from Penpot */
+/** 12x12 Pixel Magnifying Glass with lens glint */
 export const PixelSearchIcon: React.FC<{ size?: number; className?: string }> = ({
   size = 22,
   className = '',
@@ -62,7 +62,7 @@ export const PixelDragGrip: React.FC<{ className?: string }> = ({ className = ''
   </svg>
 );
 
-/** New Chat Speech Bubble + Plus Icon (exact match to Penpot sidebar) */
+/** New Chat Speech Bubble + Plus Icon */
 export const NewChatBubbleIcon: React.FC<{ size?: number; className?: string }> = ({
   size = 16,
   className = '',
@@ -79,7 +79,7 @@ export const NewChatBubbleIcon: React.FC<{ size?: number; className?: string }> 
   </svg>
 );
 
-/** Angled Pushpin Icon (exact match to Penpot 弹窗 09) */
+/** Angled Pushpin Icon */
 export const AngledPinIcon: React.FC<{ size?: number; className?: string }> = ({
   size = 16,
   className = '',
@@ -95,7 +95,7 @@ export const AngledPinIcon: React.FC<{ size?: number; className?: string }> = ({
   </svg>
 );
 
-/** Pencil with Baseline Icon (exact match to Penpot 弹窗 09) */
+/** Pencil with Baseline Icon */
 export const RenamePencilIcon: React.FC<{ size?: number; className?: string }> = ({
   size = 16,
   className = '',
@@ -138,7 +138,7 @@ export const ArchiveBoxIcon: React.FC<{ size?: number; className?: string }> = (
   </svg>
 );
 
-/** Authentic 8 Preset Providers + Custom SVG Icons refined in Penpot */
+/** Preset Provider & Custom SVG Icons */
 export const ProviderIcon: React.FC<{ provider: ProviderId; size?: number }> = ({
   provider,
   size = 18,

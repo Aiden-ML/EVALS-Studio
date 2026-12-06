@@ -1227,7 +1227,7 @@ export const AgentWorkspace: React.FC<{ onToast: (msg: string) => void }> = ({ o
         </Panel>
       </PanelGroup>
 
-      {/* ==================== SIDEBAR CONTEXT MENUS (Exact White Card matching Penpot 弹窗 09!) ==================== */}
+      {/* ==================== SIDEBAR CONTEXT MENUS ==================== */}
       <AnimatePresence>
         {contextMenu && (
           <motion.div

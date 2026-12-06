@@ -2,13 +2,11 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Panel, PanelGroup } from 'react-resizable-panels';
 import {
-  ArrowDown,
   Braces,
   Check,
   ChevronDown,
   ChevronUp,
   Code,
-  FileText,
   Heading1,
   Heading2,
   Plus,
@@ -20,13 +18,11 @@ import {
   X,
 } from 'lucide-react';
 import {
-  ATOMIC_CAPABILITIES,
   EvalTemplate,
   ReportTemplate,
   useEvalsStore,
 } from '../../store/useEvalsStore';
-import { PixelDragGrip } from '../icons/BrandAndPixelIcons';
-import { CapabilityMiniIcon } from '../shared/GitHubCommitList';
+import { PipelineCanvas } from '../shared/PipelineCanvas';
 import {
   cn,
   MarkdownRenderer,
@@ -67,6 +63,7 @@ export const TemplatesModal: React.FC<{ onToast: (msg: string) => void }> = ({ o
   const saveReportTemplate = useEvalsStore((s) => s.saveReportTemplate);
 
   const models = useEvalsStore((s) => s.models);
+  const capabilities = useEvalsStore((s) => s.capabilities);
 
   const open = activeModal === 'templates';
 
@@ -74,7 +71,10 @@ export const TemplatesModal: React.FC<{ onToast: (msg: string) => void }> = ({ o
   const [selectedEvalId, setSelectedEvalId] = useState<string>(evalTemplates[0]?.id || '');
   const [evalDraft, setEvalDraft] = useState<EvalTemplate | null>(evalTemplates[0] || null);
   const [configFloatingOpen, setConfigFloatingOpen] = useState(true);
-  const [dragOverLayer, setDragOverLayer] = useState<number | null>(null);
+  const [tplFailFast, setTplFailFast] = useState(true);
+  const [addingTplCandidateOpen, setAddingTplCandidateOpen] = useState(false);
+
+  const enabledModels = useMemo(() => models.filter((m) => m.enabled), [models]);
 
   useEffect(() => {
     const found = evalTemplates.find((t) => t.id === selectedEvalId) || evalTemplates[0];
@@ -157,12 +157,90 @@ export const TemplatesModal: React.FC<{ onToast: (msg: string) => void }> = ({ o
     }
   };
 
-  const handleSetEvalHierarchy = (mode: EvalTemplate['hierarchyMode']) => {
+  // ---- Eval Template Layer Mutations (Global Dedup + iOS Drag Merge/Extract) ----
+  const updateDraftLayers = (nextLayers: string[][]) => {
     if (!evalDraft) return;
-    const count = mode === '2级' ? 2 : mode === '3级' ? 3 : 4;
-    const nextLayers = [...evalDraft.layers];
-    while (nextLayers.length < count) nextLayers.push([]);
-    setEvalDraft({ ...evalDraft, hierarchyMode: mode, layers: nextLayers.slice(0, count) });
+    setEvalDraft({
+      ...evalDraft,
+      layers: nextLayers.length > 0 ? nextLayers : [[]],
+    });
+  };
+
+  const handleTplAddCapsToLayer = (layerIdx: number, capIds: string[]) => {
+    if (!evalDraft || capIds.length === 0) return;
+    const incoming = new Set(capIds);
+    const cleaned = evalDraft.layers.map((l, i) =>
+      i === layerIdx ? l : l.filter((id) => !incoming.has(id))
+    );
+    const next = cleaned.map((l, i) => {
+      if (i !== layerIdx) return l;
+      const merged = [...l];
+      capIds.forEach((cid) => {
+        if (!merged.includes(cid)) merged.push(cid);
+      });
+      return merged;
+    });
+    updateDraftLayers(next);
+  };
+
+  const handleTplAddNewLayerWithCaps = (capIds: string[], insertAtIdx?: number) => {
+    if (!evalDraft) return;
+    const incoming = new Set(capIds);
+    const cleaned = evalDraft.layers.map((l) => l.filter((id) => !incoming.has(id)));
+    const next = [...cleaned];
+    if (typeof insertAtIdx === 'number' && insertAtIdx >= 0 && insertAtIdx <= next.length) {
+      next.splice(insertAtIdx, 0, [...capIds]);
+    } else {
+      next.push([...capIds]);
+    }
+    updateDraftLayers(next);
+  };
+
+  const handleTplRemoveCap = (layerIdx: number, capIdx: number) => {
+    if (!evalDraft) return;
+    const updated = evalDraft.layers.map((l, i) =>
+      i === layerIdx ? l.filter((_, idx) => idx !== capIdx) : l
+    );
+    const compacted = updated.length > 1 ? updated.filter((l) => l.length > 0) : updated;
+    updateDraftLayers(compacted);
+  };
+
+  const handleTplRemoveLayer = (layerIdx: number) => {
+    if (!evalDraft) return;
+    if (evalDraft.layers.length <= 1) {
+      updateDraftLayers([[]]);
+    } else {
+      updateDraftLayers(evalDraft.layers.filter((_, i) => i !== layerIdx));
+    }
+  };
+
+  const handleTplMergeCap = (fromIdx: number, capId: string, toIdx: number) => {
+    if (!evalDraft || fromIdx === toIdx) return;
+    const next = evalDraft.layers
+      .map((l, i) => {
+        if (i === fromIdx) return l.filter((id) => id !== capId);
+        if (i === toIdx) return l.includes(capId) ? l : [...l, capId];
+        return l;
+      })
+      .filter((l) => l.length > 0);
+    updateDraftLayers(next);
+  };
+
+  const handleTplExtractCap = (fromIdx: number, capId: string, insertAtIdx: number) => {
+    if (!evalDraft) return;
+    const src = evalDraft.layers[fromIdx];
+    if (!src || !src.includes(capId)) return;
+    if (src.length === 1 && (insertAtIdx === fromIdx || insertAtIdx === fromIdx + 1)) return;
+    const next = evalDraft.layers.map((l) => [...l]);
+    next[fromIdx] = next[fromIdx].filter((id) => id !== capId);
+    let target = insertAtIdx;
+    if (next[fromIdx].length === 0) {
+      next.splice(fromIdx, 1);
+      if (target > fromIdx) target -= 1;
+    }
+    target = Math.max(0, Math.min(next.length, target));
+    next.splice(target, 0, [capId]);
+    updateDraftLayers(next);
   };
 
   return (
@@ -176,7 +254,7 @@ export const TemplatesModal: React.FC<{ onToast: (msg: string) => void }> = ({ o
           </span>
         </div>
 
-        {/* Strictly Centered Capsule Switch (Penpot requirement #7!) */}
+        {/* Centered Capsule Switch */}
         <div className="absolute left-1/2 -translate-x-1/2">
           <SegmentedTabs
             id="templates-modal-switch"
@@ -197,295 +275,140 @@ export const TemplatesModal: React.FC<{ onToast: (msg: string) => void }> = ({ o
       {modalSubTab === 'eval' && evalDraft && (
         <div className="flex-1 overflow-hidden">
           <PanelGroup direction="horizontal" autoSaveId="evals-tpl-eval-h" className="h-full">
-            {/* Left Vertical Split: Single-Line Template List + Atomic Capabilities */}
-            <Panel defaultSize={25} minSize={20} maxSize={34} className="bg-white h-full">
-              <PanelGroup direction="vertical" className="h-full">
-                {/* Upper: Single-Line Compact Template List (Name + Red Trash + ToggleSwitch) */}
-                <Panel defaultSize={46} minSize={28} className="flex flex-col overflow-hidden">
-                  <div className="h-[42px] px-3.5 bg-canvas border-b border-borderLight flex items-center justify-between shrink-0">
-                    <span className="text-xs font-black text-ink">
-                      评测模板 ({evalTemplates.length})
-                    </span>
-                    <MemphisButton
-                      variant="yellow"
-                      size="xs"
-                      onClick={() => {
-                        const id = `etpl-${Date.now()}`;
-                        const fresh: EvalTemplate = {
-                          id,
-                          name: `新建评测模板 ${evalTemplates.length + 1}`,
-                          tags: ['3级', '交叉'],
-                          desc: '自定义评测流',
-                          enabled: true,
-                          hierarchyMode: '3级',
-                          inheritChatModel: true,
-                          primaryModel: 'Claude 3.7 Sonnet',
-                          candidateModels: ['DeepSeek-V4 Pro'],
-                          evalMode: '交叉评测',
-                          layers: [['cap-dual'], ['cap-eq'], ['cap-fact']],
-                          boundReportTemplateId: reportTemplates[0]?.id || 'rtpl-1',
-                        };
-                        saveEvalTemplate(fresh);
-                        setSelectedEvalId(id);
-                      }}
+            {/* Left: Single-Line Compact Template List (No redundant capabilities panel!) */}
+            <Panel defaultSize={24} minSize={18} maxSize={32} className="bg-white h-full flex flex-col overflow-hidden">
+              <div className="h-[44px] px-3.5 bg-canvas border-b border-borderLight flex items-center justify-between shrink-0">
+                <span className="text-xs font-black text-ink">
+                  评测模板 ({evalTemplates.length})
+                </span>
+                <MemphisButton
+                  variant="yellow"
+                  size="xs"
+                  onClick={() => {
+                    const id = `etpl-${Date.now()}`;
+                    const defaultPrimary = enabledModels[0]?.name || models[0]?.name || '';
+                    const defaultCandidate =
+                      enabledModels[1]?.name || enabledModels[0]?.name || models[0]?.name || '';
+                    const fresh: EvalTemplate = {
+                      id,
+                      name: `新建评测模板 ${evalTemplates.length + 1}`,
+                      tags: ['自定义', '交叉'],
+                      desc: '自定义评测流',
+                      enabled: true,
+                      hierarchyMode: '2级',
+                      inheritChatModel: true,
+                      primaryModel: defaultPrimary,
+                      candidateModels: defaultCandidate ? [defaultCandidate] : [],
+                      evalMode: '交叉评测',
+                      layers: [['cap-dual']],
+                      boundReportTemplateId: reportTemplates[0]?.id || 'rtpl-1',
+                    };
+                    saveEvalTemplate(fresh);
+                    setSelectedEvalId(id);
+                  }}
+                >
+                  <Plus className="w-3 h-3" /> 新建
+                </MemphisButton>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
+                {evalTemplates.map((tpl) => {
+                  const active = tpl.id === selectedEvalId;
+                  return (
+                    <div
+                      key={tpl.id}
+                      onClick={() => setSelectedEvalId(tpl.id)}
+                      className={cn(
+                        'h-9 px-3 rounded-[9px] flex items-center justify-between gap-2 cursor-pointer transition-all',
+                        active
+                          ? 'bg-yellow-soft border-[1.5px] border-ink font-bold text-ink shadow-memphis-press'
+                          : 'bg-white border border-borderLight hover:bg-subtle text-ink font-semibold'
+                      )}
                     >
-                      <Plus className="w-3 h-3" /> 新建
-                    </MemphisButton>
-                  </div>
-
-                  <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
-                    {evalTemplates.map((tpl) => {
-                      const active = tpl.id === selectedEvalId;
-                      return (
-                        <div
-                          key={tpl.id}
-                          onClick={() => setSelectedEvalId(tpl.id)}
-                          className={cn(
-                            'h-9 px-3 rounded-[9px] flex items-center justify-between gap-2 cursor-pointer transition-all',
-                            active
-                              ? 'bg-yellow-soft border-[1.5px] border-ink font-bold text-ink shadow-memphis-press'
-                              : 'bg-white border border-borderLight hover:bg-subtle text-ink font-semibold'
-                          )}
-                        >
-                          <span className="text-xs truncate">{tpl.name}</span>
-                          <div className="flex items-center gap-2 shrink-0">
-                            {evalTemplates.length > 1 && (
-                              <button
-                                type="button"
-                                title="删除模板"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  deleteEvalTemplate(tpl.id);
-                                  onToast(`已删除模板「${tpl.name}」`);
-                                }}
-                                className="p-1 text-[#DC2626] hover:bg-red-50 rounded cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                            <ToggleSwitch
-                              size="sm"
-                              checked={tpl.enabled}
-                              onChange={() => toggleEvalTemplate(tpl.id)}
-                              title="启用后可在 Agent 对话中通过 @ 调用"
-                            />
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </Panel>
-
-                <PixelResizeHandle direction="vertical" />
-
-                {/* Lower: Atomic Capabilities */}
-                <Panel defaultSize={54} minSize={30} className="flex flex-col overflow-hidden">
-                  <div className="h-[38px] px-3.5 bg-canvas border-b border-borderLight flex items-center justify-between shrink-0">
-                    <span className="text-xs font-black text-ink">原子能力</span>
-                    <span className="text-[10px] text-lightMuted">拖拽或点击加入右侧</span>
-                  </div>
-                  <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
-                    {ATOMIC_CAPABILITIES.map((cap) => (
-                      <motion.div
-                        key={cap.id}
-                        draggable
-                        onDragStart={(e) => {
-                          (e as unknown as React.DragEvent).dataTransfer.setData(
-                            'text/evals-tpl-cap',
-                            cap.id
-                          );
-                        }}
-                        onClick={() => {
-                          const targetIdx = Math.min(1, evalDraft.layers.length - 1);
-                          if (!evalDraft.layers[targetIdx].includes(cap.id)) {
-                            const nextLayers = evalDraft.layers.map((l, i) =>
-                              i === targetIdx ? [...l, cap.id] : l
-                            );
-                            setEvalDraft({ ...evalDraft, layers: nextLayers });
-                          }
-                        }}
-                        whileHover={{ x: 2 }}
-                        className="p-2 rounded-[9px] bg-white border-[1.5px] border-ink flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <CapabilityMiniIcon kind={cap.iconKind} dotColor={cap.dotColor} />
-                          <span className="text-xs font-bold text-ink truncate">{cap.name}</span>
-                        </div>
-                        <PixelDragGrip className="text-lightMuted shrink-0" />
-                      </motion.div>
-                    ))}
-                  </div>
-                </Panel>
-              </PanelGroup>
+                      <span className="text-xs truncate">{tpl.name}</span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {evalTemplates.length > 1 && (
+                          <button
+                            type="button"
+                            title="删除模板"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              deleteEvalTemplate(tpl.id);
+                              onToast(`已删除模板「${tpl.name}」`);
+                            }}
+                            className="p-1 text-[#DC2626] hover:bg-red-50 rounded cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <ToggleSwitch
+                          size="sm"
+                          checked={tpl.enabled}
+                          onChange={() => toggleEvalTemplate(tpl.id)}
+                          title="启用后可在 Agent 对话中通过 @ 调用"
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </Panel>
 
             <PixelResizeHandle direction="horizontal" />
 
-            {/* Right: Dynamic Dashed Canvas + Collapsible Top-Right Floating Config Panel */}
-            <Panel defaultSize={75} minSize={50} className="h-full flex flex-col bg-pixel-grid relative">
-              {/* Sub-bar */}
-              <div className="h-[52px] px-5 bg-white border-b border-borderLight flex items-center justify-between shrink-0">
-                <div className="flex items-center gap-2.5">
-                  <span className="text-xs font-black text-ink">层级模式：</span>
-                  <SegmentedTabs
-                    id="tpl-hierarchy"
-                    size="sm"
-                    activeColor="yellow"
-                    value={evalDraft.hierarchyMode}
-                    onChange={handleSetEvalHierarchy}
-                    options={[
-                      { value: '2级', label: '轻量 · 2级' },
-                      { value: '3级', label: '标准 · 3级' },
-                      { value: '4级', label: '深度 · 4级' },
-                      { value: '自定义', label: '自定义' },
-                    ]}
-                  />
-                </div>
+            {/* Right: Full-Bleed PipelineCanvas + Floating Top-Right Actions & Collapsible Config Card */}
+            <Panel defaultSize={76} minSize={50} className="h-full relative overflow-hidden">
+              <PipelineCanvas
+                layers={evalDraft.layers}
+                capabilities={capabilities}
+                reportTemplates={reportTemplates}
+                boundReportId={evalDraft.boundReportTemplateId}
+                onChangeBoundReportId={(id) =>
+                  setEvalDraft({ ...evalDraft, boundReportTemplateId: id })
+                }
+                failFast={tplFailFast}
+                onToggleFailFast={() => setTplFailFast((v) => !v)}
+                onAddCapsToLayer={handleTplAddCapsToLayer}
+                onAddNewLayerWithCaps={handleTplAddNewLayerWithCaps}
+                onRemoveCapFromLayer={handleTplRemoveCap}
+                onRemoveLayer={handleTplRemoveLayer}
+                onMergeCapIntoLayer={handleTplMergeCap}
+                onExtractCapToNewLayer={handleTplExtractCap}
+                rightOffsetPx={configFloatingOpen ? 290 : 0}
+              />
 
-                <div className="flex items-center gap-2">
-                  <MemphisButton
-                    variant="subtle"
-                    size="sm"
-                    onClick={() => setConfigFloatingOpen((v) => !v)}
-                  >
-                    <SlidersHorizontal className="w-3.5 h-3.5" />
-                    <span>{configFloatingOpen ? '收起配置浮窗' : '展开配置浮窗'}</span>
-                    {configFloatingOpen ? (
-                      <ChevronUp className="w-3.5 h-3.5" />
-                    ) : (
-                      <ChevronDown className="w-3.5 h-3.5" />
-                    )}
-                  </MemphisButton>
+              {/* Floating Top-Right Buttons (No heavy sub-header bar!) */}
+              <div className="absolute top-3.5 right-4 z-30 flex items-center gap-2">
+                <MemphisButton
+                  variant="white"
+                  size="sm"
+                  pill={false}
+                  shadow="none"
+                  onClick={() => setConfigFloatingOpen((v) => !v)}
+                  className="h-8.5 rounded-[9px] border border-slate-300 hover:border-ink bg-white/95 backdrop-blur-sm shadow-sm"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>{configFloatingOpen ? '收起配置' : '展开配置'}</span>
+                  {configFloatingOpen ? (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  )}
+                </MemphisButton>
 
-                  <MemphisButton
-                    variant="pink"
-                    size="sm"
-                    onClick={() => {
-                      saveEvalTemplate(evalDraft);
-                      onToast(`已保存评测模板「${evalDraft.name}」`);
-                    }}
-                  >
-                    <Save className="w-3.5 h-3.5" />
-                    <span>保存模板</span>
-                  </MemphisButton>
-                </div>
-              </div>
-
-              {/* Dashed Orchestration Layers */}
-              <div className="flex-1 overflow-y-auto p-6 pr-[310px]">
-                <div className="max-w-[560px] space-y-3">
-                  {evalDraft.layers.map((layer, lIdx) => (
-                    <React.Fragment key={lIdx}>
-                      <div
-                        onDragOver={(e) => {
-                          e.preventDefault();
-                          setDragOverLayer(lIdx);
-                        }}
-                        onDragLeave={() => setDragOverLayer(null)}
-                        onDrop={(e) => {
-                          e.preventDefault();
-                          setDragOverLayer(null);
-                          const capId = e.dataTransfer.getData('text/evals-tpl-cap');
-                          if (capId && !layer.includes(capId)) {
-                            const nextLayers = evalDraft.layers.map((arr, idx) =>
-                              idx === lIdx ? [...arr, capId] : arr
-                            );
-                            setEvalDraft({ ...evalDraft, layers: nextLayers });
-                          }
-                        }}
-                        className={cn(
-                          'rounded-[14px] border-2 border-dashed p-4 transition-all',
-                          dragOverLayer === lIdx
-                            ? 'border-ink bg-yellow-soft/65'
-                            : 'border-slate-400 bg-white/60'
-                        )}
-                      >
-                        <div className="flex items-center justify-between mb-2.5">
-                          <span className="px-2.5 py-0.5 rounded-full bg-ink text-white font-mono text-[10.5px] font-bold">
-                            Layer {lIdx + 1}
-                          </span>
-                          <span className="text-[11px] font-mono text-muted">
-                            {layer.length > 1 ? `并行 · ${layer.length} 项` : '串行'}
-                          </span>
-                        </div>
-
-                        {layer.length === 0 ? (
-                          <div className="py-4 text-center text-xs text-lightMuted">
-                            拖拽原子能力至此虚线框
-                          </div>
-                        ) : (
-                          <div className="grid grid-cols-2 gap-2">
-                            {layer.map((cid, cIdx) => {
-                              const cap = ATOMIC_CAPABILITIES.find((x) => x.id === cid);
-                              if (!cap) return null;
-                              return (
-                                <div
-                                  key={`${cid}-${cIdx}`}
-                                  className="bg-white border-2 border-ink rounded-[10px] p-2 shadow-memphis-sm flex items-center justify-between gap-2"
-                                >
-                                  <div className="flex items-center gap-2 min-w-0">
-                                    <CapabilityMiniIcon
-                                      kind={cap.iconKind}
-                                      dotColor={cap.dotColor}
-                                    />
-                                    <span className="text-xs font-bold text-ink truncate">
-                                      {cap.name}
-                                    </span>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const nextLayers = evalDraft.layers.map((arr, idx) =>
-                                        idx === lIdx ? arr.filter((_, i) => i !== cIdx) : arr
-                                      );
-                                      setEvalDraft({ ...evalDraft, layers: nextLayers });
-                                    }}
-                                    className="text-muted hover:text-[#DC2626] cursor-pointer"
-                                  >
-                                    <X className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-
-                        {lIdx === evalDraft.layers.length - 1 && (
-                          <div className="mt-3 pt-2.5 border-t border-dashed border-slate-300 flex items-center justify-between">
-                            <span className="text-[11px] font-bold text-muted flex items-center gap-1">
-                              <FileText className="w-3.5 h-3.5 text-purple" />
-                              绑定报告模板：
-                            </span>
-                            <select
-                              value={evalDraft.boundReportTemplateId}
-                              onChange={(e) =>
-                                setEvalDraft({
-                                  ...evalDraft,
-                                  boundReportTemplateId: e.target.value,
-                                })
-                              }
-                              className="h-7 px-2.5 rounded-full bg-purple-soft border border-ink text-[11px] font-bold text-ink outline-none cursor-pointer"
-                            >
-                              {reportTemplates.map((rt) => (
-                                <option key={rt.id} value={rt.id}>
-                                  {rt.name}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        )}
-                      </div>
-
-                      {lIdx < evalDraft.layers.length - 1 && (
-                        <div className="flex justify-center">
-                          <div className="w-5 h-5 rounded-full bg-white border border-ink flex items-center justify-center">
-                            <ArrowDown className="w-3 h-3 text-ink" />
-                          </div>
-                        </div>
-                      )}
-                    </React.Fragment>
-                  ))}
-                </div>
+                <MemphisButton
+                  variant="pink"
+                  size="sm"
+                  pill={false}
+                  onClick={() => {
+                    saveEvalTemplate(evalDraft);
+                    onToast(`已保存评测模板「${evalDraft.name}」`);
+                  }}
+                  className="h-8.5 rounded-[9px]"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>保存模板</span>
+                </MemphisButton>
               </div>
 
               {/* Collapsible Top-Right Floating Template Config Card (NO repo/branch/commit!) */}
@@ -496,7 +419,7 @@ export const TemplatesModal: React.FC<{ onToast: (msg: string) => void }> = ({ o
                     animate={{ opacity: 1, y: 0, scale: 1 }}
                     exit={{ opacity: 0, y: -10, scale: 0.96 }}
                     transition={SPRING_MODAL}
-                    className="absolute top-[66px] right-4 w-[285px] bg-white border-2 border-ink rounded-[14px] shadow-memphis-lg p-3.5 space-y-3 z-20"
+                    className="absolute top-[56px] right-4 w-[285px] bg-white/95 backdrop-blur-md border-2 border-ink rounded-[14px] shadow-memphis-lg p-3.5 space-y-3 z-20"
                   >
                     <div className="flex items-center justify-between pb-1.5 border-b border-borderLight">
                       <span className="text-xs font-black text-ink">模板参数配置</span>
@@ -547,9 +470,18 @@ export const TemplatesModal: React.FC<{ onToast: (msg: string) => void }> = ({ o
                     )}
 
                     <div className="space-y-1">
-                      <label className="text-[11px] font-bold text-muted">
-                        参评模型（n ≥ 1）
-                      </label>
+                      <div className="flex items-center justify-between">
+                        <label className="text-[11px] font-bold text-muted">
+                          参评模型（{evalDraft.candidateModels.length}）
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setAddingTplCandidateOpen((v) => !v)}
+                          className="text-[11px] font-bold text-ink hover:underline flex items-center gap-0.5 cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3" /> 添加
+                        </button>
+                      </div>
                       <div className="flex flex-wrap gap-1.5">
                         {evalDraft.candidateModels.map((cm) => (
                           <span
@@ -576,6 +508,28 @@ export const TemplatesModal: React.FC<{ onToast: (msg: string) => void }> = ({ o
                           </span>
                         ))}
                       </div>
+                      {addingTplCandidateOpen && (
+                        <div className="p-2 rounded-[9px] bg-canvas border border-slate-300 flex flex-wrap gap-1.5 mt-1">
+                          {models
+                            .filter((m) => !evalDraft.candidateModels.includes(m.name))
+                            .map((m) => (
+                              <button
+                                key={m.id}
+                                type="button"
+                                onClick={() => {
+                                  setEvalDraft({
+                                    ...evalDraft,
+                                    candidateModels: [...evalDraft.candidateModels, m.name],
+                                  });
+                                  setAddingTplCandidateOpen(false);
+                                }}
+                                className="px-2 py-0.5 rounded-full bg-white border border-slate-300 hover:border-ink hover:bg-yellow-soft text-[10.5px] font-bold text-ink cursor-pointer"
+                              >
+                                + {m.name}
+                              </button>
+                            ))}
+                        </div>
+                      )}
                     </div>
 
                     <div className="space-y-1">
