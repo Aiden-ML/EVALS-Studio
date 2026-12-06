@@ -243,6 +243,51 @@ export const api = {
     return resp.json() as Promise<AttachmentItem>;
   },
 
+  // Orchestrated Tasks & Live SSE
+  listTasks: () => requestJson<TaskRecord[]>('/api/tasks'),
+
+  getTask: (taskId: string) =>
+    requestJson<TaskRecord>(`/api/tasks/${encodeURIComponent(taskId)}`),
+
+  startTask: (payload: {
+    name: string;
+    layers: string[][];
+    repoId?: string;
+    branch?: string;
+    commitSha?: string;
+    driver?: 'Agent' | '人工';
+    primaryModel?: string;
+    candidateModels?: string[];
+    evalMode?: '同步评测' | '交叉评测';
+    reportTemplateId?: string;
+    failFast?: boolean;
+    requirementsText?: string;
+    attachmentIds?: string[];
+    extraParams?: Record<string, unknown>;
+  }) =>
+    requestJson<TaskRecord>('/api/tasks/run', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  cancelTask: (taskId: string) =>
+    requestJson<TaskRecord>(`/api/tasks/${encodeURIComponent(taskId)}/cancel`, {
+      method: 'POST',
+    }),
+
+  resumeTask: (taskId: string) =>
+    requestJson<TaskRecord>(`/api/tasks/${encodeURIComponent(taskId)}/resume`, {
+      method: 'POST',
+    }),
+
+  deleteTask: (taskId: string) =>
+    requestJson<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(taskId)}`, {
+      method: 'DELETE',
+    }),
+
+  getTaskStreamUrl: (taskId: string) =>
+    `/api/tasks/${encodeURIComponent(taskId)}/stream`,
+
   // Archive
   restoreArchivedRepo: (repoId: string) =>
     requestJson<{ ok: boolean }>(`/api/archive/repos/${encodeURIComponent(repoId)}/restore`, {

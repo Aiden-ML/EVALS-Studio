@@ -193,6 +193,10 @@ class TaskRecordOut(BaseModel):
     stages: list[EvalStageGroup] = Field(default_factory=list)
     reportMarkdown: str = ""
     logs: list[TaskLogItem] = Field(default_factory=list)
+    layers: list[list[str]] = Field(default_factory=list)
+    reportPath: str | None = None
+    canResume: bool = False
+    failFast: bool = True
 
 
 class ArchivedChatSummary(BaseModel):

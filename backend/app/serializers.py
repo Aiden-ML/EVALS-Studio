@@ -99,6 +99,15 @@ def model_to_out(row: ModelConfigDB) -> ModelConfigOut:
 
 
 def task_to_out(row: TaskRecordDB) -> TaskRecordOut:
+    layers = _loads(row.layers_json, [])
+    checkpoint = _loads(row.checkpoint_json, {})
+    completed_idx = int(checkpoint.get("completed_layer_idx", -1))
+    can_resume = (
+        row.status == "异常"
+        and isinstance(layers, list)
+        and len(layers) > 0
+        and completed_idx < len(layers) - 1
+    )
     return TaskRecordOut(
         id=row.id,
         name=row.name,
@@ -117,6 +126,10 @@ def task_to_out(row: TaskRecordDB) -> TaskRecordOut:
         stages=_loads(row.stages_json, []),
         reportMarkdown=row.report_markdown,
         logs=_loads(row.logs_json, []),
+        layers=layers,
+        reportPath=row.report_path,
+        canResume=can_resume,
+        failFast=bool(checkpoint.get("fail_fast", True)),
     )
 
 
