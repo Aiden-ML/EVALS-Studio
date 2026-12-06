@@ -673,201 +673,193 @@ export const useEvalsStore = create<EvalsState>((set, get) => ({
       ),
     })),
 
-  /** Realistic multi-stage streaming simulation (Thinking -> Stage Steps -> Token Markdown -> Diagnosis Card) */
+  /** Real hybrid-routed Agent execution over SSE (L1 deterministic templates + typed Agent loop + Step 3 orchestrator) */
   sendAgentMessage: (text, attachments) => {
-    const state = get();
-    const convId = state.activeConversationId;
-    if (!convId) return;
+    const run = async () => {
+      let state = get();
+      let convId = state.activeConversationId;
+      let activeConv = state.conversations.find((c) => c.id === convId);
+      const targetRepoId = activeConv?.repoId || state.repos[0]?.id || '';
 
-    const userMsg: ChatMessage = {
-      id: 'u-' + Date.now(),
-      role: 'user',
-      content: text,
-      attachments: attachments.length ? attachments : undefined,
-    };
+      if (!convId || !activeConv) {
+        if (!targetRepoId) return;
+        try {
+          const created = await api.createConversation(targetRepoId, text.slice(0, 18) || '新建评测对话');
+          set((s) => ({
+            conversations: [created, ...s.conversations],
+            activeConversationId: created.id,
+          }));
+          convId = created.id;
+          activeConv = created;
+        } catch {
+          return;
+        }
+      }
 
-    const agentMsgId = 'a-' + (Date.now() + 1);
-    const initialAgentMsg: ChatMessage = {
-      id: agentMsgId,
-      role: 'agent',
-      content: '',
-      isStreaming: true,
-      thinking: '',
-      thinkingExpanded: true,
-      pixelStates: Array(12).fill('pending'),
-      stages: [
-        {
-          id: 'live-s1',
-          stageLabel: 'Stage 1',
-          title: '顶层 · 基础检查与静态审阅',
-          modeTag: '串行',
-          status: 'running',
-          summaryText: '执行中...',
-          expanded: true,
-          items: [
-            { id: 'ls1', name: '解析 Git 差异与调用链上下文', mode: 'AST 分析', status: 'running' },
-            { id: 'ls2', name: '双模型交叉静态审阅', mode: `${state.selectedChatModel} × DeepSeek`, status: 'pending' },
-          ],
-        },
-        {
-          id: 'live-s2',
-          stageLabel: 'Stage 2',
-          title: '中层 · 独立沙箱并发与等价类验证',
-          modeTag: '并行 · 2 项',
-          status: 'pending',
-          summaryText: '等待中',
-          expanded: false,
-          items: [
-            { id: 'ls3', name: '黑白盒等价类边界用例', mode: '隔离沙箱', status: 'pending' },
-            { id: 'ls4', name: '高并发事务一致性与锁顺序检测', mode: 'SQL 探针', status: 'pending' },
-          ],
-        },
-        {
-          id: 'live-s3',
-          stageLabel: 'Stage 3',
-          title: '底层 · 汇总诊断与本地落盘',
-          modeTag: 'Markdown',
-          status: 'pending',
-          summaryText: '等待中',
-          expanded: false,
-          items: [
-            { id: 'ls5', name: '渲染企业 PR 缺陷诊断单并写入报告目录', mode: '自动落盘', status: 'pending' },
-          ],
-        },
-      ],
-    };
+      state = get();
+      const repo = state.repos.find((r) => r.id === (activeConv?.repoId || targetRepoId));
+      const userMsgId = 'u-' + Date.now();
+      let agentMsgId = 'a-' + (Date.now() + 1);
 
-    set((s) => ({
-      conversations: s.conversations.map((c) =>
-        c.id === convId
-          ? {
-              ...c,
-              updatedAt: '刚刚',
-              title: c.messages.length === 0 ? text.slice(0, 16) : c.title,
-              messages: [...c.messages, userMsg, initialAgentMsg],
-            }
-          : c
-      ),
-    }));
+      const userMsg: ChatMessage = {
+        id: userMsgId,
+        role: 'user',
+        content: text.trim() || '（请基于上传文档执行评测）',
+        attachments: attachments.length ? attachments : undefined,
+      };
+      const initialAgentMsg: ChatMessage = {
+        id: agentMsgId,
+        role: 'agent',
+        content: '',
+        isStreaming: true,
+        thinking: '',
+        thinkingExpanded: true,
+      };
 
-    const patchAgent = (updater: (m: ChatMessage) => ChatMessage) => {
       set((s) => ({
         conversations: s.conversations.map((c) =>
-          c.id !== convId
-            ? c
-            : {
+          c.id === convId
+            ? {
                 ...c,
-                messages: c.messages.map((m) => (m.id === agentMsgId ? updater(m) : m)),
+                updatedAt: '刚刚',
+                title: c.messages.length === 0 ? (text.trim() || '附件评测对话').slice(0, 18) : c.title,
+                messages: [...c.messages, userMsg, initialAgentMsg],
               }
+            : c
         ),
       }));
-    };
 
-    const thoughtChunks = [
-      '正在读取当前绑定仓库最新提交与变更 AST 语法树...\n',
-      `已匹配模型策略：主模型 ${state.selectedChatModel} + 交叉复核模型 DeepSeek-V4 Pro。\n`,
-      '识别到高风险并发临界区，正在动态编排 3 层评测沙箱流水线并挂载只读工作树...',
-    ];
+      const patchAgent = (updater: (m: ChatMessage) => ChatMessage) => {
+        set((s) => ({
+          conversations: s.conversations.map((c) =>
+            c.id !== convId
+              ? c
+              : {
+                  ...c,
+                  messages: c.messages.map((m) => (m.id === agentMsgId ? updater(m) : m)),
+                }
+          ),
+        }));
+      };
 
-    // Stream thinking chunks
-    thoughtChunks.forEach((chunk, idx) => {
-      setTimeout(() => {
+      const upsertTask = (incoming: TaskRecord) => {
+        set((s) => {
+          const exists = s.tasks.some((t) => t.id === incoming.id);
+          return {
+            tasks: exists
+              ? s.tasks.map((t) => (t.id === incoming.id ? incoming : t))
+              : [incoming, ...s.tasks],
+          };
+        });
+      };
+
+      try {
+        await api.streamAgentChat(
+          {
+            conversationId: convId,
+            repoId: repo?.id || targetRepoId,
+            message: text,
+            modelName: state.selectedChatModel,
+            attachmentIds: attachments.map((a) => a.id),
+            attachmentsMeta: attachments,
+            branch: repo?.branches?.[0] || 'main',
+          },
+          (ev, data) => {
+            if (ev === 'init') {
+              const serverAgentId = String(data.agentMessageId || '');
+              const newTitle = data.conversationTitle ? String(data.conversationTitle) : null;
+              if (serverAgentId && serverAgentId !== agentMsgId) {
+                const oldId = agentMsgId;
+                agentMsgId = serverAgentId;
+                set((s) => ({
+                  conversations: s.conversations.map((c) =>
+                    c.id !== convId
+                      ? c
+                      : {
+                          ...c,
+                          title: newTitle || c.title,
+                          messages: c.messages.map((m) =>
+                            m.id === oldId ? { ...m, id: serverAgentId } : m
+                          ),
+                        }
+                  ),
+                }));
+              }
+            } else if (ev === 'thinking') {
+              const delta = String(data.delta || '');
+              if (delta) {
+                patchAgent((m) => ({
+                  ...m,
+                  thinking: (m.thinking || '') + delta,
+                }));
+              }
+            } else if (ev === 'stages') {
+              const stages = (data.stages as EvalStageGroup[]) || [];
+              const pixels = (data.pixelStates as ChatMessage['pixelStates']) || [];
+              const taskObj = data.task as TaskRecord | undefined;
+              patchAgent((m) => {
+                const mergedStages = m.stages
+                  ? stages.map((st) => {
+                      const prev = m.stages?.find((p) => p.id === st.id);
+                      return prev ? { ...st, expanded: prev.expanded } : st;
+                    })
+                  : stages;
+                return {
+                  ...m,
+                  stages: mergedStages,
+                  pixelStates: pixels,
+                };
+              });
+              if (taskObj && taskObj.id) {
+                upsertTask(taskObj);
+              }
+            } else if (ev === 'content_delta') {
+              const delta = String(data.delta || '');
+              if (delta) {
+                patchAgent((m) => ({
+                  ...m,
+                  thinkingExpanded: false,
+                  content: (m.content || '') + delta,
+                }));
+              }
+            } else if (ev === 'done') {
+              const finalMsg = data.assistantMessage as ChatMessage | undefined;
+              const finalTask = data.task as TaskRecord | undefined;
+              if (finalMsg) {
+                patchAgent(() => ({ ...finalMsg, isStreaming: false }));
+              } else {
+                patchAgent((m) => ({ ...m, isStreaming: false }));
+              }
+              if (finalTask && finalTask.id) {
+                upsertTask(finalTask);
+              }
+            } else if (ev === 'error') {
+              const errMsg = data.assistantMessage as ChatMessage | undefined;
+              const errText = String(data.error || 'Agent 执行失败');
+              if (errMsg) {
+                patchAgent(() => ({ ...errMsg, isStreaming: false }));
+              } else {
+                patchAgent((m) => ({
+                  ...m,
+                  isStreaming: false,
+                  thinkingExpanded: false,
+                  content: `> ⚠️ ${errText}`,
+                }));
+              }
+            }
+          }
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '后端连接异常';
         patchAgent((m) => ({
           ...m,
-          thinking: (m.thinking || '') + chunk,
-          pixelStates: m.pixelStates?.map((p, pi) => (pi <= idx + 1 ? 'running' : p)),
+          isStreaming: false,
+          thinkingExpanded: false,
+          content: m.content || `> ⚠️ Agent 请求失败：${msg}`,
         }));
-      }, (idx + 1) * 420);
-    });
-
-    // Transition Stage 1 -> Stage 2 (auto-collapse thinking smoothly, expand Stage 2 with push physics!)
-    setTimeout(() => {
-      patchAgent((m) => ({
-        ...m,
-        thinkingDuration: '1.8s',
-        thinkingExpanded: false,
-        pixelStates: ['done', 'done', 'done', 'done', 'running', 'running', 'running', 'pending', 'pending', 'pending', 'pending', 'pending'],
-        stages: m.stages?.map((st) => {
-          if (st.id === 'live-s1') {
-            return {
-              ...st,
-              status: 'done',
-              summaryText: '1.1s ✓',
-              expanded: false,
-              items: st.items.map((it) => ({ ...it, status: 'done', duration: '0.5s' })),
-            };
-          }
-          if (st.id === 'live-s2') {
-            return {
-              ...st,
-              status: 'running',
-              summaryText: '并行执行中 (1/2)',
-              expanded: true,
-              items: [
-                { ...st.items[0], status: 'done', duration: '1.4s' },
-                { ...st.items[1], status: 'running' },
-              ],
-            };
-          }
-          return st;
-        }),
-      }));
-    }, 1750);
-
-    // Transition Stage 2 -> Stage 3 + Start streaming Markdown answer tokens!
-    const finalAnswer = `已完成针对输入指令的自动化分层评测。
-
-### 核心评测结论
-- **静态与规范审阅**：语法与接口契约校验全部通过，双模型审查一致性 **94.5%**；
-- **并发与边界压测**：已执行 \`120\` 组等价类与并发锁冲突探针，幂等键校验表现稳定，但建议对批量锁按主键升序排列以避免极端竞争。
-
-\`\`\`sql
--- 推荐的幂等与升序加锁写法
-SELECT id, balance, version FROM account_wallet
-WHERE id IN (:sortedIds) FOR UPDATE;
-\`\`\``;
-
-    setTimeout(() => {
-      patchAgent((m) => ({
-        ...m,
-        pixelStates: [
-          'done', 'done', 'done', 'done', 'done', 'done',
-          'pink', 'pink', 'pink', 'pink', 'pink', 'pink',
-        ],
-        stages: m.stages?.map((st) => ({
-          ...st,
-          status: 'done',
-          summaryText: st.id === 'live-s1' ? '1.1s' : st.id === 'live-s2' ? '100%' : '已落盘',
-          expanded: false,
-          items: st.items.map((it) => ({ ...it, status: 'done', duration: it.duration || '0.9s' })),
-        })),
-      }));
-
-      // Stream markdown smoothly in chunks
-      let cursor = 0;
-      const timer = setInterval(() => {
-        cursor += 12;
-        if (cursor >= finalAnswer.length) {
-          clearInterval(timer);
-          patchAgent((m) => ({
-            ...m,
-            content: finalAnswer,
-            isStreaming: false,
-            reportCard: {
-              title: '自动化评测报告：并发幂等与边界复测完成',
-              summary: '全链路 3 层 5 项原子能力执行完毕，报告已自动写入项目落盘目录。点击查看详情。',
-              verdict: 'PASS 通过',
-              taskId: 'task-1',
-            },
-          }));
-        } else {
-          patchAgent((m) => ({
-            ...m,
-            content: finalAnswer.slice(0, cursor),
-          }));
-        }
-      }, 35);
-    }, 3100);
+      }
+    };
+    void run();
   },
 
   // Autonomous Mode State

@@ -288,6 +288,72 @@ export const api = {
   getTaskStreamUrl: (taskId: string) =>
     `/api/tasks/${encodeURIComponent(taskId)}/stream`,
 
+  // Agent Chat Real SSE Stream
+  streamAgentChat: async (
+    payload: {
+      conversationId: string;
+      repoId?: string;
+      message: string;
+      modelName?: string;
+      attachmentIds?: string[];
+      attachmentsMeta?: AttachmentItem[];
+      branch?: string;
+      commitSha?: string;
+    },
+    onEvent: (event: string, data: Record<string, unknown>) => void,
+    signal?: AbortSignal
+  ): Promise<void> => {
+    const resp = await fetch('/api/agent/chat/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    if (!resp.ok || !resp.body) {
+      let detail = `HTTP ${resp.status}`;
+      try {
+        const errBody = await resp.json();
+        detail = errBody.detail || detail;
+      } catch {
+        // keep default detail
+      }
+      throw new Error(detail);
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      const frames = buffer.split('\n\n');
+      buffer = frames.pop() || '';
+      for (const frame of frames) {
+        if (!frame.trim() || frame.startsWith(':')) continue;
+        let evName = 'message';
+        const dataLines: string[] = [];
+        for (const line of frame.split('\n')) {
+          if (line.startsWith('event:')) {
+            evName = line.slice(6).trim();
+          } else if (line.startsWith('data:')) {
+            dataLines.push(line.slice(5).trim());
+          }
+        }
+        if (dataLines.length > 0) {
+          try {
+            const parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
+            onEvent(evName, parsed);
+          } catch {
+            // ignore malformed frame
+          }
+        }
+      }
+    }
+  },
+
   // Archive
   restoreArchivedRepo: (repoId: string) =>
     requestJson<{ ok: boolean }>(`/api/archive/repos/${encodeURIComponent(repoId)}/restore`, {
