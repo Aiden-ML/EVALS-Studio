@@ -30,7 +30,7 @@ export const TopBar: React.FC = () => {
 
   return (
     <header className="h-[64px] w-full bg-white border-b-2 border-ink px-5 flex items-center justify-between relative z-30 shrink-0">
-      {/* Left: Pixel Logo + Brand + Standalone Pixel Magnifying Glass (exact Penpot top bar!) */}
+      {/* Left: Pixel Logo + Brand + Standalone Pixel Magnifying Glass */}
       <div className="flex items-center gap-3">
         <motion.div
           whileHover={{ rotate: [-2, 2, 0] }}

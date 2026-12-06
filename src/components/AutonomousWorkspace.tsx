@@ -1,14 +1,15 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Panel, PanelGroup } from 'react-resizable-panels';
 import {
-  ArrowDown,
+  AlertTriangle,
   BookmarkPlus,
+  Check,
   ChevronDown,
-  ChevronRight,
   ExternalLink,
-  FileText,
   GitBranch,
+  Layers,
+  PanelRightClose,
+  PanelRightOpen,
   Play,
   Plus,
   Search,
@@ -16,30 +17,38 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
-import {
-  AtomicCapability,
-  useEvalsStore,
-} from '../store/useEvalsStore';
-import { PixelDragGrip, PixelSpinner, ProviderIcon } from './icons/BrandAndPixelIcons';
+import { AtomicCapability, useEvalsStore } from '../store/useEvalsStore';
+import { ProviderIcon } from './icons/BrandAndPixelIcons';
 import { GitHubCommitList } from './shared/GitHubCommitList';
+import { PipelineCanvas } from './shared/PipelineCanvas';
 import {
   cn,
   MemphisButton,
-  PixelResizeHandle,
+  MemphisModal,
   PushCollapse,
-  SegmentedTabs,
-  SPRING_DAMPED,
+  SPRING_MODAL,
+  SPRING_PUSH,
 } from './ui/MemphisPrimitives';
 
 export const AutonomousWorkspace: React.FC<{ onToast: (msg: string) => void }> = ({
   onToast,
 }) => {
-  const autoHierarchyMode = useEvalsStore((s) => s.autoHierarchyMode);
-  const setAutoHierarchyMode = useEvalsStore((s) => s.setAutoHierarchyMode);
   const autoLayers = useEvalsStore((s) => s.autoLayers);
-  const addCapToAutoLayer = useEvalsStore((s) => s.addCapToAutoLayer);
+  const autoActiveTemplateId = useEvalsStore((s) => s.autoActiveTemplateId);
+  const autoDirty = useEvalsStore((s) => s.autoDirty);
+  const autoFailFast = useEvalsStore((s) => s.autoFailFast);
+  const setAutoFailFast = useEvalsStore((s) => s.setAutoFailFast);
+  const markAutoClean = useEvalsStore((s) => s.markAutoClean);
+
+  const addCapsToAutoLayer = useEvalsStore((s) => s.addCapsToAutoLayer);
+  const addNewAutoLayerWithCaps = useEvalsStore((s) => s.addNewAutoLayerWithCaps);
   const removeCapFromAutoLayer = useEvalsStore((s) => s.removeCapFromAutoLayer);
+  const removeAutoLayer = useEvalsStore((s) => s.removeAutoLayer);
+  const mergeCapIntoAutoLayer = useEvalsStore((s) => s.mergeCapIntoAutoLayer);
+  const extractCapToNewAutoLayer = useEvalsStore((s) => s.extractCapToNewAutoLayer);
   const loadTemplateIntoAuto = useEvalsStore((s) => s.loadTemplateIntoAuto);
+  const resetAutoCanvas = useEvalsStore((s) => s.resetAutoCanvas);
+
   const autoRunConfig = useEvalsStore((s) => s.autoRunConfig);
   const updateAutoRunConfig = useEvalsStore((s) => s.updateAutoRunConfig);
   const startAutonomousEval = useEvalsStore((s) => s.startAutonomousEval);
@@ -52,62 +61,37 @@ export const AutonomousWorkspace: React.FC<{ onToast: (msg: string) => void }> =
   const capabilities = useEvalsStore((s) => s.capabilities);
   const openModal = useEvalsStore((s) => s.openModal);
 
-  const [expandedCats, setExpandedCats] = useState<Record<string, boolean>>({});
-  const categories = useMemo(
-    () => Array.from(new Set(capabilities.map((c) => c.category))),
-    [capabilities]
-  );
-  const [dragOverLayer, setDragOverLayer] = useState<number | null>(null);
+  // Floating UI States
+  const [tplDropdownOpen, setTplDropdownOpen] = useState(false);
+  const [pendingSwitchTplId, setPendingSwitchTplId] = useState<string | '__BLANK__' | null>(null);
+  const [rightDrawerOpen, setRightDrawerOpen] = useState(true);
+  const [drawerTab, setDrawerTab] = useState<'config' | 'commits'>('config');
+
+  // Config & Commits filter states
   const [authorFilter, setAuthorFilter] = useState('ALL');
   const [commitQuery, setCommitQuery] = useState('');
   const [addingCandidateOpen, setAddingCandidateOpen] = useState(false);
   const [runningCapId, setRunningCapId] = useState<string | null>(null);
-  const [lastCapRun, setLastCapRun] = useState<{
+  const [quickRunResult, setQuickRunResult] = useState<{
     capId: string;
-    name: string;
+    capName: string;
     status: string;
     durationMs: number;
     summary: string;
     reportPath?: string | null;
+    findings: { severity?: string; title?: string; location?: string; detail?: string }[];
   } | null>(null);
 
   const selectedRepo = repos.find((r) => r.id === autoRunConfig.repoId) || repos[0];
   const enabledModels = models.filter((m) => m.enabled);
+  const activeTpl = evalTemplates.find((t) => t.id === autoActiveTemplateId);
 
-  const handleQuickRunCapability = async (cap: AtomicCapability) => {
-    if (runningCapId) return;
-    setRunningCapId(cap.id);
-    try {
-      const res = await api.runCapability(cap.id, {
-        repoId: selectedRepo?.id,
-        branch: autoRunConfig.branch || selectedRepo?.branches?.[0] || 'main',
-        commitSha: autoRunConfig.commitSha || selectedRepo?.commits?.[0]?.sha || '',
-        primaryModel: autoRunConfig.primaryModel,
-        candidateModels: autoRunConfig.candidateModels,
-        evalMode: '交叉评测',
-        reportTemplateId: autoRunConfig.boundReportId || 'rtpl-1',
-        persistReport: true,
-      });
-      const r = res.result as {
-        status?: string;
-        duration_ms?: number;
-        summary?: string;
-      };
-      setLastCapRun({
-        capId: cap.id,
-        name: cap.name,
-        status: r.status || 'PASS',
-        durationMs: Number(r.duration_ms || 0),
-        summary: r.summary || '执行完成',
-        reportPath: res.reportPath,
-      });
-      onToast(`「${cap.name}」执行完成：${r.status || 'PASS'}（报告已落盘）`);
-    } catch (err) {
-      onToast(`单能力试跑失败：${err instanceof Error ? err.message : '后端异常'}`);
-    } finally {
-      setRunningCapId(null);
-    }
-  };
+  useEffect(() => {
+    if (!tplDropdownOpen) return;
+    const close = () => setTplDropdownOpen(false);
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, [tplDropdownOpen]);
 
   const filteredCommits = useMemo(() => {
     const list = selectedRepo?.commits || [];
@@ -129,495 +113,382 @@ export const AutonomousWorkspace: React.FC<{ onToast: (msg: string) => void }> =
     [selectedRepo]
   );
 
+  const handleRequestSelectTemplate = (target: string | '__BLANK__') => {
+    setTplDropdownOpen(false);
+    if (target === autoActiveTemplateId) return;
+    if (target === '__BLANK__' && autoActiveTemplateId === null && !autoDirty) return;
+
+    // Warn user if they edited the canvas before switching templates!
+    if (autoDirty) {
+      setPendingSwitchTplId(target);
+      return;
+    }
+
+    applyTemplateSwitch(target);
+  };
+
+  const applyTemplateSwitch = (target: string | '__BLANK__') => {
+    if (target === '__BLANK__') {
+      resetAutoCanvas();
+      onToast('已重置为空白单层编排');
+    } else {
+      loadTemplateIntoAuto(target);
+      const tpl = evalTemplates.find((t) => t.id === target);
+      if (tpl) onToast(`已载入评测模板「${tpl.name}」`);
+    }
+    setPendingSwitchTplId(null);
+  };
+
   const handleSaveCurrentAsTemplate = () => {
-    const name = autoRunConfig.evalName.trim() || `自定义编排模板 ${evalTemplates.length + 1}`;
+    const nonEmptyLayers = autoLayers.filter((l) => l.length > 0);
+    if (nonEmptyLayers.length === 0) {
+      onToast('当前画布暂无评测能力，请先点击 + 添加');
+      return;
+    }
+    const name =
+      autoRunConfig.evalName.trim() || `自定义编排模板 ${evalTemplates.length + 1}`;
+    const layerMode =
+      nonEmptyLayers.length <= 2
+        ? '2级'
+        : nonEmptyLayers.length === 3
+        ? '3级'
+        : nonEmptyLayers.length === 4
+        ? '4级'
+        : '自定义';
     saveEvalTemplate({
       id: `etpl-${Date.now()}`,
       name,
-      tags: [autoHierarchyMode, '自主沉淀'],
-      desc: '由自主评测工作台一键沉淀',
+      tags: [`${nonEmptyLayers.length}阶段`, '自主沉淀'],
+      desc: '由自主评测画布沉淀',
       enabled: true,
-      hierarchyMode: autoHierarchyMode,
+      hierarchyMode: layerMode,
       inheritChatModel: true,
       primaryModel: autoRunConfig.primaryModel,
       candidateModels: [...autoRunConfig.candidateModels],
       evalMode: '交叉评测',
-      layers: autoLayers.map((l) => [...l]),
+      layers: nonEmptyLayers.map((l) => [...l]),
       boundReportTemplateId: autoRunConfig.boundReportId,
     });
-    onToast(`已另存为评测模板「${name}」`);
+    markAutoClean();
+    onToast(`已保存评测模板「${name}」`);
   };
 
-  const getLayerLabel = (idx: number, total: number) => {
-    if (idx === 0) return { tag: 'Layer 1', title: '前置准入' };
-    if (idx === total - 1 && total >= 3)
-      return { tag: `Layer ${idx + 1}`, title: '验收汇总' };
-    return { tag: `Layer ${idx + 1}`, title: '并行实测' };
+  const handleQuickRunCapability = async (cap: AtomicCapability) => {
+    if (runningCapId) return;
+    setRunningCapId(cap.id);
+    try {
+      const res = await api.runCapability(cap.id, {
+        repoId: selectedRepo?.id,
+        branch: autoRunConfig.branch || selectedRepo?.branches?.[0] || 'main',
+        commitSha: autoRunConfig.commitSha || selectedRepo?.commits?.[0]?.sha || '',
+        primaryModel: autoRunConfig.primaryModel,
+        candidateModels: autoRunConfig.candidateModels,
+        evalMode: '交叉评测',
+        reportTemplateId: autoRunConfig.boundReportId || 'rtpl-1',
+        persistReport: true,
+      });
+      const r = res.result as {
+        status?: string;
+        duration_ms?: number;
+        durationMs?: number;
+        summary?: string;
+        findings?: { severity?: string; title?: string; location?: string; detail?: string }[];
+      };
+      const finalStatus = r.status || 'PASS';
+      setQuickRunResult({
+        capId: cap.id,
+        capName: cap.name,
+        status: finalStatus,
+        durationMs: r.duration_ms ?? r.durationMs ?? 0,
+        summary: r.summary || '已完成原子能力检测',
+        reportPath: res.reportPath || null,
+        findings: Array.isArray(r.findings) ? r.findings : [],
+      });
+      onToast(
+        `「${cap.name}」试跑完成：${finalStatus}${res.reportPath ? '（报告已落盘）' : ''}`
+      );
+    } catch (err) {
+      onToast(`单能力试跑失败：${err instanceof Error ? err.message : '后端未连接'}`);
+    } finally {
+      setRunningCapId(null);
+    }
   };
+
+  const pendingTplName =
+    pendingSwitchTplId === '__BLANK__'
+      ? '空白单层编排'
+      : evalTemplates.find((t) => t.id === pendingSwitchTplId)?.name || '目标模板';
 
   return (
-    <div className="h-full w-full overflow-hidden">
-      <PanelGroup direction="horizontal" autoSaveId="evals-auto-h" className="h-full w-full">
-        {/* ==================== LEFT COLUMN: ATOMIC CAPABILITIES + SAVED TEMPLATES ==================== */}
-        <Panel defaultSize={21} minSize={16} maxSize={30} className="bg-white h-full">
-          <PanelGroup direction="vertical" autoSaveId="evals-auto-left-v" className="h-full">
-            {/* Upper: Categorized Atomic Capabilities (Expanded by default!) */}
-            <Panel defaultSize={64} minSize={35} className="flex flex-col overflow-hidden">
-              <div className="h-[40px] px-3.5 border-b border-borderLight flex items-center justify-between shrink-0 bg-canvas">
-                <span className="text-xs font-black text-ink">原子能力</span>
-                <span className="font-mono text-[10.5px] font-bold text-lightMuted">
-                  {capabilities.length}
-                </span>
-              </div>
+    <div className="h-full w-full relative overflow-hidden bg-canvas">
+      {/* ==================== FULL-BLEED INFINITE ORCHESTRATION CANVAS ==================== */}
+      <PipelineCanvas
+        layers={autoLayers}
+        capabilities={capabilities}
+        reportTemplates={reportTemplates}
+        boundReportId={autoRunConfig.boundReportId}
+        onChangeBoundReportId={(id) => updateAutoRunConfig({ boundReportId: id })}
+        failFast={autoFailFast}
+        onToggleFailFast={() => setAutoFailFast(!autoFailFast)}
+        onAddCapsToLayer={addCapsToAutoLayer}
+        onAddNewLayerWithCaps={addNewAutoLayerWithCaps}
+        onRemoveCapFromLayer={removeCapFromAutoLayer}
+        onRemoveLayer={removeAutoLayer}
+        onMergeCapIntoLayer={mergeCapIntoAutoLayer}
+        onExtractCapToNewLayer={extractCapToNewAutoLayer}
+        runningCapId={runningCapId}
+        onQuickRunCap={handleQuickRunCapability}
+        onPreviewReport={() => openModal('templates', 'report')}
+        rightOffsetPx={rightDrawerOpen ? 340 : 0}
+      />
 
-              <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5">
-                {categories.map((cat) => {
-                  const isOpen = expandedCats[cat] ?? true;
-                  const items = capabilities.filter((c) => c.category === cat);
-                  return (
-                    <div key={cat} className="space-y-1">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setExpandedCats((prev) => ({ ...prev, [cat]: !isOpen }))
-                        }
-                        className="w-full flex items-center justify-between text-[11px] font-black text-muted hover:text-ink cursor-pointer px-1"
-                      >
-                        <span className="flex items-center gap-1">
-                          {isOpen ? (
-                            <ChevronDown className="w-3.5 h-3.5" />
-                          ) : (
-                            <ChevronRight className="w-3.5 h-3.5" />
-                          )}
-                          {cat}
-                        </span>
-                        <span className="font-mono text-[10px] text-lightMuted">
-                          {items.length}
-                        </span>
-                      </button>
+      {/* ==================== FLOATING TOP-LEFT: TEMPLATE SELECTOR DROPDOWN (NO solid top bar!) ==================== */}
+      <div
+        className="absolute top-4 left-5 z-20 flex items-center gap-2"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => setTplDropdownOpen((v) => !v)}
+            className="h-9 px-3.5 rounded-[10px] bg-white/95 backdrop-blur-sm border border-slate-300 hover:border-ink shadow-sm flex items-center gap-2 text-xs font-bold text-ink transition-colors cursor-pointer"
+          >
+            <Layers className="w-3.5 h-3.5 text-muted" />
+            <span className="max-w-[180px] truncate">
+              {activeTpl ? activeTpl.name : '选择评测模板'}
+            </span>
+            {autoDirty && (
+              <span
+                title="当前编排有未保存修改"
+                className="w-1.5 h-1.5 rounded-full bg-pink shrink-0"
+              />
+            )}
+            <ChevronDown
+              className={cn(
+                'w-3.5 h-3.5 text-muted transition-transform',
+                tplDropdownOpen ? 'rotate-180' : ''
+              )}
+            />
+          </button>
 
-                      <PushCollapse open={isOpen}>
-                        <div className="space-y-1 pt-0.5">
-                          {items.map((cap) => (
-                            <motion.div
-                              key={cap.id}
-                              draggable
-                              title={cap.description || cap.name}
-                              onDragStart={(e) => {
-                                (e as unknown as React.DragEvent).dataTransfer.setData(
-                                  'text/evals-cap',
-                                  cap.id
-                                );
-                              }}
-                              onClick={() => {
-                                const targetLayer =
-                                  cap.category === '代码审阅与静态安全'
-                                    ? 0
-                                    : Math.min(1, autoLayers.length - 1);
-                                addCapToAutoLayer(targetLayer, cap.id);
-                                onToast(`已加入 Layer ${targetLayer + 1}：${cap.name}`);
-                              }}
-                              whileHover={{ x: 2, boxShadow: '2px 2px 0px #0F172A' }}
-                              whileTap={{ scale: 0.98 }}
-                              transition={SPRING_DAMPED}
-                              className="px-2.5 py-1.5 rounded-[9px] bg-white border-[1.5px] border-ink flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing select-none"
-                            >
-                              <div className="flex items-center gap-2 min-w-0">
-                                <span
-                                  className="w-2 h-2 rounded-full shrink-0"
-                                  style={{ backgroundColor: cap.dotColor }}
-                                />
-                                <span className="text-xs font-bold text-ink truncate">
-                                  {cap.name}
-                                </span>
-                              </div>
-                              <div className="flex items-center gap-0.5 shrink-0">
-                                <button
-                                  type="button"
-                                  title={`立即试跑「${cap.name}」`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    void handleQuickRunCapability(cap);
-                                  }}
-                                  className="w-5 h-5 rounded-[5px] hover:bg-yellow-soft flex items-center justify-center text-muted hover:text-ink transition-colors cursor-pointer"
-                                >
-                                  {runningCapId === cap.id ? (
-                                    <PixelSpinner size={11} />
-                                  ) : (
-                                    <Play className="w-3 h-3" />
-                                  )}
-                                </button>
-                                <PixelDragGrip className="text-lightMuted shrink-0" />
-                              </div>
-                            </motion.div>
-                          ))}
-                        </div>
-                      </PushCollapse>
-                    </div>
-                  );
-                })}
+          <AnimatePresence>
+            {tplDropdownOpen && (
+              <motion.div
+                initial={{ opacity: 0, y: 6, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 4, scale: 0.97 }}
+                transition={SPRING_MODAL}
+                className="absolute top-full mt-1.5 left-0 w-[260px] bg-white border-2 border-ink rounded-[12px] shadow-memphis-lg p-1.5 z-40 space-y-0.5"
+              >
+                <div className="px-2.5 py-1 flex items-center justify-between text-[10.5px] font-bold text-lightMuted">
+                  <span>载入评测模板</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTplDropdownOpen(false);
+                      openModal('templates', 'eval');
+                    }}
+                    className="text-ink hover:underline cursor-pointer"
+                  >
+                    管理模板
+                  </button>
+                </div>
 
-                {lastCapRun && (
-                  <div className="p-2.5 rounded-[10px] bg-canvas border-[1.5px] border-ink space-y-1 text-[11px]">
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="font-black text-ink truncate">
-                        试跑：{lastCapRun.name}
-                      </span>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <span
-                          className={cn(
-                            'px-1.5 py-0.5 rounded-full text-[9.5px] font-black border border-ink',
-                            lastCapRun.status === 'PASS'
-                              ? 'bg-teal-soft text-ink'
-                              : lastCapRun.status === 'BLOCK' || lastCapRun.status === 'ERROR'
-                              ? 'bg-pink-soft text-ink'
-                              : 'bg-yellow-soft text-ink'
-                          )}
-                        >
-                          {lastCapRun.status}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setLastCapRun(null)}
-                          className="text-muted hover:text-ink cursor-pointer"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      </div>
-                    </div>
-                    <p className="text-[10.5px] text-muted leading-snug line-clamp-3">
-                      {lastCapRun.summary}
-                    </p>
-                    <div className="text-[9.5px] font-mono text-lightMuted truncate">
-                      耗时 {lastCapRun.durationMs}ms
-                      {lastCapRun.reportPath ? ` · 已落盘 ${lastCapRun.reportPath}` : ''}
-                    </div>
-                  </div>
-                )}
-              </div>
-            </Panel>
-
-            <PixelResizeHandle direction="vertical" />
-
-            {/* Lower: Saved Templates (Drag or Click to Load Whole Flow!) */}
-            <Panel defaultSize={36} minSize={20} className="flex flex-col overflow-hidden bg-canvas/50">
-              <div className="h-[40px] px-3.5 border-b border-borderLight flex items-center justify-between shrink-0 bg-canvas">
-                <span className="text-xs font-black text-ink">已有评测模板</span>
                 <button
                   type="button"
-                  onClick={() => openModal('templates', 'eval')}
-                  className="text-[11px] font-bold text-purple hover:underline cursor-pointer"
+                  onClick={() => handleRequestSelectTemplate('__BLANK__')}
+                  className={cn(
+                    'w-full px-2.5 py-2 rounded-[8px] flex items-center justify-between text-xs cursor-pointer transition-colors',
+                    autoActiveTemplateId === null
+                      ? 'bg-subtle font-bold text-ink'
+                      : 'font-medium text-muted hover:text-ink hover:bg-subtle/60'
+                  )}
                 >
-                  管理全部
+                  <span className="flex items-center gap-2">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>空白单层编排</span>
+                  </span>
+                  {autoActiveTemplateId === null && <Check className="w-3.5 h-3.5" />}
+                </button>
+
+                <div className="my-1 border-t border-borderLight" />
+
+                <div className="max-h-[240px] overflow-y-auto space-y-0.5">
+                  {evalTemplates.map((tpl) => {
+                    const selected = tpl.id === autoActiveTemplateId;
+                    return (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => handleRequestSelectTemplate(tpl.id)}
+                        className={cn(
+                          'w-full px-2.5 py-2 rounded-[8px] flex items-center justify-between gap-2 text-left text-xs cursor-pointer transition-colors',
+                          selected
+                            ? 'bg-yellow-soft font-bold text-ink'
+                            : 'font-medium text-ink hover:bg-subtle/70'
+                        )}
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate font-bold">{tpl.name}</div>
+                          <div className="text-[10px] text-lightMuted">
+                            {tpl.layers.length} 阶段 · {tpl.evalMode}
+                          </div>
+                        </div>
+                        {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+      </div>
+
+      {/* ==================== FLOATING TOP-RIGHT: SAVE TEMPLATE + START EVAL + DRAWER TOGGLE ==================== */}
+      <div className="absolute top-4 right-5 z-30 flex items-center gap-2">
+        <MemphisButton
+          variant="white"
+          size="sm"
+          pill={false}
+          shadow="none"
+          onClick={handleSaveCurrentAsTemplate}
+          className="h-9 rounded-[10px] border border-slate-300 hover:border-ink bg-white/95 backdrop-blur-sm shadow-sm"
+        >
+          <BookmarkPlus className="w-3.5 h-3.5" />
+          <span>保存模板</span>
+        </MemphisButton>
+
+        <MemphisButton
+          variant="pink"
+          size="sm"
+          pill={false}
+          onClick={() => {
+            const hasAny = autoLayers.some((l) => l.length > 0);
+            if (!hasAny) {
+              onToast('请至少在画布中添加 1 项评测能力再开始评测');
+              return;
+            }
+            startAutonomousEval();
+            onToast('已启动自主编排评测任务');
+          }}
+          className="h-9 px-4 rounded-[10px] font-black"
+        >
+          <Play className="w-3.5 h-3.5 fill-ink" />
+          <span>开始评测</span>
+        </MemphisButton>
+
+        <button
+          type="button"
+          onClick={() => setRightDrawerOpen((v) => !v)}
+          title={rightDrawerOpen ? '收起右侧运行配置浮窗' : '展开右侧运行配置浮窗'}
+          className="h-9 px-2.5 rounded-[10px] bg-white/95 backdrop-blur-sm border border-slate-300 hover:border-ink shadow-sm text-ink inline-flex items-center gap-1.5 text-xs font-bold transition-colors cursor-pointer"
+        >
+          {rightDrawerOpen ? (
+            <PanelRightClose className="w-4 h-4" />
+          ) : (
+            <>
+              <PanelRightOpen className="w-4 h-4" />
+              <span>运行配置</span>
+            </>
+          )}
+        </button>
+      </div>
+
+      {/* ==================== FLOATING COLLAPSIBLE RIGHT CONFIG & COMMITS DRAWER ==================== */}
+      <AnimatePresence>
+        {rightDrawerOpen && (
+          <motion.aside
+            initial={{ x: 380, opacity: 0 }}
+            animate={{ x: 0, opacity: 1 }}
+            exit={{ x: 380, opacity: 0 }}
+            transition={SPRING_PUSH}
+            className="absolute top-[64px] right-5 bottom-5 w-[348px] z-20 bg-white/95 backdrop-blur-md border-2 border-ink rounded-[16px] shadow-memphis-lg flex flex-col overflow-hidden"
+          >
+            {/* Drawer Tab Header */}
+            <div className="h-[46px] px-3.5 bg-canvas border-b border-borderLight flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setDrawerTab('config')}
+                  className={cn(
+                    'px-3 py-1 rounded-[8px] text-xs font-bold transition-colors cursor-pointer',
+                    drawerTab === 'config'
+                      ? 'bg-white border border-ink text-ink shadow-xs'
+                      : 'text-muted hover:text-ink'
+                  )}
+                >
+                  运行配置
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDrawerTab('commits')}
+                  className={cn(
+                    'px-3 py-1 rounded-[8px] text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5',
+                    drawerTab === 'commits'
+                      ? 'bg-white border border-ink text-ink shadow-xs'
+                      : 'text-muted hover:text-ink'
+                  )}
+                >
+                  <span>提交记录</span>
+                  <span className="font-mono text-[10px] text-lightMuted">
+                    {filteredCommits.length}
+                  </span>
                 </button>
               </div>
 
-              <div className="flex-1 overflow-y-auto p-3 space-y-2">
-                {evalTemplates.map((tpl) => (
-                  <motion.div
-                    key={tpl.id}
-                    draggable
-                    onDragStart={(e) => {
-                      (e as unknown as React.DragEvent).dataTransfer.setData(
-                        'text/evals-tpl',
-                        tpl.id
-                      );
-                    }}
-                    onClick={() => {
-                      loadTemplateIntoAuto(tpl.id);
-                      onToast(`已载入模板「${tpl.name}」的完整层级与模型配置`);
-                    }}
-                    whileHover={{ x: 2, boxShadow: '2px 2px 0px #0F172A' }}
-                    whileTap={{ scale: 0.98 }}
-                    transition={SPRING_DAMPED}
-                    className="px-3 py-2 rounded-[10px] bg-white border-[1.5px] border-ink flex items-center justify-between gap-2 cursor-pointer"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-ink truncate">{tpl.name}</div>
-                      <div className="text-[10px] text-lightMuted flex items-center gap-1.5 mt-0.5">
-                        <span className="px-1.5 py-0 rounded bg-yellow-soft border border-ink/40 font-bold text-ink">
-                          {tpl.hierarchyMode}
-                        </span>
-                        <span>{tpl.evalMode}</span>
-                      </div>
-                    </div>
-                    <Sparkles className="w-3.5 h-3.5 text-muted shrink-0" />
-                  </motion.div>
-                ))}
-              </div>
-            </Panel>
-          </PanelGroup>
-        </Panel>
-
-        <PixelResizeHandle direction="horizontal" />
-
-        {/* ==================== CENTER COLUMN: DYNAMIC DASHED ORCHESTRATION CANVAS ==================== */}
-        <Panel defaultSize={49} minSize={34} className="h-full flex flex-col bg-pixel-grid">
-          {/* Sub-Header Bar: Hierarchy Mode Segmented Tabs + Save as Template */}
-          <div className="h-[56px] px-5 bg-white border-b-2 border-ink flex items-center justify-between gap-3 shrink-0">
-            <div className="flex items-center gap-2.5">
-              <span className="text-xs font-black text-ink">层级模式：</span>
-              <SegmentedTabs
-                id="auto-hierarchy"
-                size="sm"
-                activeColor="yellow"
-                value={autoHierarchyMode}
-                onChange={(m) => setAutoHierarchyMode(m)}
-                options={[
-                  { value: '2级', label: '轻量 · 2级' },
-                  { value: '3级', label: '标准 · 3级' },
-                  { value: '4级', label: '深度 · 4级' },
-                  { value: '自定义', label: '自定义' },
-                ]}
-              />
+              {drawerTab === 'commits' && (
+                <button
+                  type="button"
+                  onClick={() => openModal('commits')}
+                  className="text-[11px] font-bold text-muted hover:text-ink inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  <span>展开</span>
+                </button>
+              )}
             </div>
 
-            <MemphisButton
-              variant="white"
-              size="sm"
-              onClick={handleSaveCurrentAsTemplate}
-            >
-              <BookmarkPlus className="w-3.5 h-3.5" />
-              <span>另存为模板</span>
-            </MemphisButton>
-          </div>
-
-          {/* Lightweight Dynamic Dashed Drop Zones (NO heavy solid outer Stage containers!) */}
-          <div className="flex-1 overflow-y-auto p-6">
-            <div className="max-w-[660px] mx-auto space-y-3">
-              {autoLayers.map((layerCapIds, layerIdx) => {
-                const meta = getLayerLabel(layerIdx, autoLayers.length);
-                const isOver = dragOverLayer === layerIdx;
-
-                return (
-                  <React.Fragment key={layerIdx}>
-                    <motion.div
-                      layout
-                      onDragOver={(e) => {
-                        e.preventDefault();
-                        setDragOverLayer(layerIdx);
-                      }}
-                      onDragLeave={() => setDragOverLayer(null)}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        setDragOverLayer(null);
-                        const tplId = e.dataTransfer.getData('text/evals-tpl');
-                        if (tplId) {
-                          loadTemplateIntoAuto(tplId);
-                          onToast('已通过拖拽载入整套评测模板');
-                          return;
-                        }
-                        const capId = e.dataTransfer.getData('text/evals-cap');
-                        if (capId) {
-                          addCapToAutoLayer(layerIdx, capId);
-                        }
-                      }}
-                      className={cn(
-                        'rounded-[16px] border-2 border-dashed p-4 transition-all',
-                        isOver
-                          ? 'border-ink bg-yellow-soft/60 scale-[1.01]'
-                          : 'border-slate-400 bg-white/55 hover:border-ink/70'
-                      )}
-                    >
-                      {/* Dashed Zone Header */}
-                      <div className="flex items-center justify-between mb-3">
-                        <div className="flex items-center gap-2">
-                          <span className="px-2.5 py-0.5 rounded-full bg-ink text-white font-mono text-[10.5px] font-bold">
-                            {meta.tag}
-                          </span>
-                          <span className="text-xs font-black text-ink">{meta.title}</span>
-                        </div>
-                        <span className="text-[11px] font-mono font-bold text-muted">
-                          {layerCapIds.length > 1
-                            ? `并行 · ${layerCapIds.length} 项`
-                            : layerCapIds.length === 1
-                            ? '串行 · 1 项'
-                            : '空槽位'}
-                        </span>
-                      </div>
-
-                      {/* Dynamic Capability Cards Grid */}
-                      {layerCapIds.length === 0 ? (
-                        <div className="py-5 text-center text-xs font-semibold text-lightMuted">
-                          将左侧「原子能力」或「已有模板」拖拽至此虚线框（支持并行编排）
-                        </div>
-                      ) : (
-                        <div className="grid grid-cols-2 gap-2.5">
-                          <AnimatePresence mode="popLayout">
-                            {layerCapIds.map((cid, cIdx) => {
-                              const cap = capabilities.find((c) => c.id === cid);
-                              if (!cap) return null;
-                              return (
-                                <motion.div
-                                  key={`${cid}-${cIdx}`}
-                                  layout
-                                  initial={{ opacity: 0, scale: 0.88 }}
-                                  animate={{ opacity: 1, scale: 1 }}
-                                  exit={{ opacity: 0, scale: 0.85 }}
-                                  transition={SPRING_DAMPED}
-                                  className="bg-white border-[1.5px] border-ink rounded-[10px] px-3 py-2 shadow-memphis-sm flex items-center justify-between gap-2"
-                                >
-                                  <div className="flex items-center gap-2 min-w-0">
-                                    <span
-                                      className="w-2 h-2 rounded-full shrink-0"
-                                      style={{ backgroundColor: cap.dotColor }}
-                                    />
-                                    <span className="text-xs font-bold text-ink truncate">
-                                      {cap.name}
-                                    </span>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => removeCapFromAutoLayer(layerIdx, cIdx)}
-                                    className="p-0.5 rounded-full text-lightMuted hover:text-[#DC2626] hover:bg-subtle transition-colors cursor-pointer shrink-0"
-                                    title="移除该能力"
-                                  >
-                                    <X className="w-3.5 h-3.5" />
-                                  </button>
-                                </motion.div>
-                              );
-                            })}
-                          </AnimatePresence>
-                        </div>
-                      )}
-
-                      {/* Bound Report Template Pill inside Final Layer */}
-                      {layerIdx === autoLayers.length - 1 && (
-                        <div className="mt-3 pt-2.5 border-t border-dashed border-slate-300 flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-bold text-muted flex items-center gap-1.5">
-                            <FileText className="w-3.5 h-3.5 text-purple" />
-                            绑定输出报告模板：
-                          </span>
-                          <div className="flex items-center gap-2">
-                            <select
-                              value={autoRunConfig.boundReportId}
-                              onChange={(e) =>
-                                updateAutoRunConfig({ boundReportId: e.target.value })
-                              }
-                              className="h-7 px-2.5 rounded-full bg-purple-soft border-[1.5px] border-ink text-[11px] font-bold text-ink outline-none cursor-pointer"
-                            >
-                              {reportTemplates.map((rt) => (
-                                <option key={rt.id} value={rt.id}>
-                                  {rt.name}
-                                </option>
-                              ))}
-                            </select>
-                            <button
-                              type="button"
-                              onClick={() => openModal('templates', 'report')}
-                              className="text-[11px] font-bold text-ink underline cursor-pointer"
-                            >
-                              预览模板
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </motion.div>
-
-                    {/* Flow Connector Arrow */}
-                    {layerIdx < autoLayers.length - 1 && (
-                      <div className="flex justify-center py-0.5">
-                        <div className="w-6 h-6 rounded-full bg-white border-[1.5px] border-ink flex items-center justify-center shadow-memphis-sm">
-                          <ArrowDown className="w-3.5 h-3.5 text-ink stroke-[2.5]" />
-                        </div>
-                      </div>
-                    )}
-                  </React.Fragment>
-                );
-              })}
-            </div>
-          </div>
-        </Panel>
-
-        <PixelResizeHandle direction="horizontal" />
-
-        {/* ==================== RIGHT COLUMN: RUN CONFIG + GITHUB TIMELINE COMMITS ==================== */}
-        <Panel defaultSize={30} minSize={24} maxSize={40} className="bg-white h-full">
-          <PanelGroup direction="vertical" autoSaveId="evals-auto-right-v" className="h-full">
-            {/* Upper: Run Configuration */}
-            <Panel defaultSize={52} minSize={36} className="flex flex-col overflow-hidden">
-              <div className="h-[44px] px-4 border-b border-borderLight bg-canvas flex items-center justify-between shrink-0">
-                <span className="text-xs font-black text-ink">运行配置</span>
-                <span className="text-[10.5px] font-mono text-muted">n ≥ 1 交叉验证</span>
-              </div>
-
-              <div className="flex-1 overflow-y-auto p-4 space-y-3">
-                {/* Eval Task Name */}
+            {/* Tab 1: Run Configuration */}
+            {drawerTab === 'config' ? (
+              <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
                 <div className="space-y-1">
                   <label className="text-[11px] font-bold text-muted">评测任务名称</label>
                   <input
                     value={autoRunConfig.evalName}
                     onChange={(e) => updateAutoRunConfig({ evalName: e.target.value })}
-                    className="selectable-text w-full h-8 px-3 rounded-[8px] bg-canvas border-[1.5px] border-ink text-xs font-bold text-ink outline-none focus:bg-white"
+                    placeholder="输入本次评测任务名称..."
+                    className="selectable-text w-full h-8.5 px-3 rounded-[8px] bg-canvas border border-slate-300 focus:border-ink text-xs font-bold text-ink outline-none"
                   />
                 </div>
 
-                {/* Primary Model + Candidate Models */}
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div className="space-y-1">
-                    <label className="text-[11px] font-bold text-muted">主控裁判模型</label>
-                    <select
-                      value={autoRunConfig.primaryModel}
-                      onChange={(e) => updateAutoRunConfig({ primaryModel: e.target.value })}
-                      className="w-full h-8 px-2.5 rounded-[8px] bg-white border-[1.5px] border-ink text-xs font-bold text-ink outline-none cursor-pointer"
-                    >
-                      {enabledModels.map((m) => (
-                        <option key={m.id} value={m.name}>
-                          {m.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-[11px] font-bold text-muted">代码仓库与分支</label>
-                    <div className="flex gap-1.5">
-                      <select
-                        value={autoRunConfig.repoId}
-                        onChange={(e) => {
-                          const r = repos.find((x) => x.id === e.target.value);
-                          updateAutoRunConfig({
-                            repoId: e.target.value,
-                            branch: r?.branches[0] || 'main',
-                            commitSha: r?.commits[0]?.sha || 'f8c21e9',
-                          });
-                        }}
-                        className="flex-1 min-w-0 h-8 px-2 rounded-[8px] bg-white border-[1.5px] border-ink text-xs font-bold text-ink outline-none cursor-pointer"
-                      >
-                        {repos.map((r) => (
-                          <option key={r.id} value={r.id}>
-                            {r.name}
-                          </option>
-                        ))}
-                      </select>
-
-                      <select
-                        value={autoRunConfig.branch}
-                        onChange={(e) => updateAutoRunConfig({ branch: e.target.value })}
-                        className="w-[100px] h-8 px-2 rounded-[8px] bg-subtle border-[1.5px] border-ink font-mono text-[11px] font-bold text-ink outline-none cursor-pointer"
-                      >
-                        {(selectedRepo?.branches || ['main']).map((b) => (
-                          <option key={b} value={b}>
-                            {b}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-muted">主控裁判模型</label>
+                  <select
+                    value={autoRunConfig.primaryModel}
+                    onChange={(e) => updateAutoRunConfig({ primaryModel: e.target.value })}
+                    className="w-full h-8.5 px-2.5 rounded-[8px] bg-white border border-slate-300 focus:border-ink text-xs font-bold text-ink outline-none cursor-pointer"
+                  >
+                    {enabledModels.map((m) => (
+                      <option key={m.id} value={m.name}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 {/* Candidate Models (n >= 1) */}
-                <div className="space-y-1.5 relative">
+                <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
                     <label className="text-[11px] font-bold text-muted">
-                      参评交叉模型（n ≥ 1，当前 {autoRunConfig.candidateModels.length} 个）
+                      参评交叉模型（{autoRunConfig.candidateModels.length}）
                     </label>
                     <button
                       type="button"
                       onClick={() => setAddingCandidateOpen((v) => !v)}
                       className="text-[11px] font-bold text-ink hover:underline flex items-center gap-0.5 cursor-pointer"
                     >
-                      <Plus className="w-3 h-3" /> 添加模型
+                      <Plus className="w-3 h-3" /> 添加
                     </button>
                   </div>
 
@@ -627,7 +498,7 @@ export const AutonomousWorkspace: React.FC<{ onToast: (msg: string) => void }> =
                       return (
                         <span
                           key={mName}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-teal-soft border-[1.5px] border-ink text-[11px] font-bold text-ink"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-teal-soft/80 border border-ink/70 text-[11px] font-bold text-ink"
                         >
                           <ProviderIcon provider={found?.provider || 'deepseek'} size={13} />
                           <span>{mName}</span>
@@ -652,7 +523,7 @@ export const AutonomousWorkspace: React.FC<{ onToast: (msg: string) => void }> =
                   </div>
 
                   <PushCollapse open={addingCandidateOpen}>
-                    <div className="p-2 rounded-[10px] bg-canvas border border-ink flex flex-wrap gap-1.5 mt-1">
+                    <div className="p-2 rounded-[10px] bg-canvas border border-slate-300 flex flex-wrap gap-1.5 mt-1">
                       {models
                         .filter((m) => !autoRunConfig.candidateModels.includes(m.name))
                         .map((m) => (
@@ -665,7 +536,7 @@ export const AutonomousWorkspace: React.FC<{ onToast: (msg: string) => void }> =
                               });
                               setAddingCandidateOpen(false);
                             }}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-white border border-ink text-[11px] font-bold hover:bg-yellow-soft cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-white border border-slate-300 hover:border-ink text-[11px] font-bold hover:bg-yellow-soft cursor-pointer"
                           >
                             <ProviderIcon provider={m.provider} size={12} />
                             {m.name}
@@ -675,92 +546,238 @@ export const AutonomousWorkspace: React.FC<{ onToast: (msg: string) => void }> =
                   </PushCollapse>
                 </div>
 
-                {/* Selected Commit Bar + Start CTA */}
-                <div className="pt-1 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-1.5 text-xs min-w-0">
-                    <GitBranch className="w-3.5 h-3.5 text-muted shrink-0" />
-                    <span className="text-muted shrink-0">锁定快照：</span>
-                    <span className="px-2 py-0.5 rounded bg-yellow border border-ink font-mono text-[11px] font-black text-ink">
-                      #{autoRunConfig.commitSha}
-                    </span>
+                {/* Repo & Branch */}
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-muted">目标仓库</label>
+                    <select
+                      value={autoRunConfig.repoId}
+                      onChange={(e) => {
+                        const r = repos.find((x) => x.id === e.target.value);
+                        updateAutoRunConfig({
+                          repoId: e.target.value,
+                          branch: r?.branches[0] || 'main',
+                          commitSha: r?.commits[0]?.sha || '',
+                        });
+                      }}
+                      className="w-full h-8.5 px-2 rounded-[8px] bg-white border border-slate-300 text-xs font-bold text-ink outline-none cursor-pointer"
+                    >
+                      {repos.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.name}
+                        </option>
+                      ))}
+                    </select>
                   </div>
 
-                  <MemphisButton
-                    variant="pink"
-                    size="md"
-                    shadow="md"
-                    onClick={() => {
-                      startAutonomousEval();
-                      onToast('已启动独立沙箱自主评测，正在实时追踪进度');
-                    }}
-                    className="px-5 font-black"
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-muted">分支</label>
+                    <select
+                      value={autoRunConfig.branch}
+                      onChange={(e) => updateAutoRunConfig({ branch: e.target.value })}
+                      className="w-full h-8.5 px-2 rounded-[8px] bg-subtle border border-slate-300 font-mono text-[11px] font-bold text-ink outline-none cursor-pointer"
+                    >
+                      {(selectedRepo?.branches || ['main']).map((b) => (
+                        <option key={b} value={b}>
+                          {b}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Selected Commit Snapshot Quick Card */}
+                <div className="p-3 rounded-[11px] bg-canvas border border-slate-200 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <GitBranch className="w-3.5 h-3.5 text-muted shrink-0" />
+                    <span className="text-[11px] font-semibold text-muted shrink-0">锁定快照</span>
+                    <span className="px-2 py-0.5 rounded bg-yellow-soft border border-ink/50 font-mono text-[11px] font-black text-ink truncate">
+                      #{autoRunConfig.commitSha || 'HEAD'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDrawerTab('commits')}
+                    className="text-[11px] font-bold text-purple hover:underline cursor-pointer shrink-0"
                   >
-                    <Play className="w-3.5 h-3.5 fill-ink" />
-                    <span>开始评测</span>
-                  </MemphisButton>
+                    切换提交
+                  </button>
                 </div>
               </div>
-            </Panel>
+            ) : (
+              /* Tab 2: GitHub Compact Commit Timeline List */
+              <div className="flex-1 flex flex-col overflow-hidden">
+                <div className="px-3 py-2 border-b border-borderLight bg-white flex items-center gap-1.5 shrink-0">
+                  <select
+                    value={authorFilter}
+                    onChange={(e) => setAuthorFilter(e.target.value)}
+                    className="h-7 px-2 rounded-[7px] bg-subtle border border-borderLight text-[11px] font-bold text-ink outline-none cursor-pointer"
+                  >
+                    <option value="ALL">All users</option>
+                    {uniqueAuthors.map((au) => (
+                      <option key={au} value={au}>
+                        {au}
+                      </option>
+                    ))}
+                  </select>
 
-            <PixelResizeHandle direction="vertical" />
+                  <div className="flex-1 relative">
+                    <Search className="w-3.5 h-3.5 text-lightMuted absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      value={commitQuery}
+                      onChange={(e) => setCommitQuery(e.target.value)}
+                      placeholder="过滤 SHA / 提交..."
+                      className="selectable-text w-full h-7 pl-7 pr-2 rounded-[7px] bg-subtle border border-borderLight text-[11px] text-ink outline-none focus:border-ink"
+                    />
+                  </div>
+                </div>
 
-            {/* Lower: GitHub-Style Compact Commit Timeline List */}
-            <Panel defaultSize={48} minSize={30} className="flex flex-col overflow-hidden bg-canvas/60">
-              <div className="h-[42px] px-4 border-b border-borderLight bg-canvas flex items-center justify-between shrink-0">
-                <span className="text-xs font-black text-ink">
-                  提交记录 ({filteredCommits.length})
-                </span>
-                <MemphisButton
-                  variant="white"
-                  size="xs"
-                  onClick={() => openModal('commits')}
-                >
-                  <ExternalLink className="w-3 h-3" />
-                  <span>弹窗展开</span>
-                </MemphisButton>
-              </div>
-
-              {/* Compact GitHub Filters */}
-              <div className="px-3.5 py-2 border-b border-borderLight bg-white flex items-center gap-2 shrink-0">
-                <select
-                  value={authorFilter}
-                  onChange={(e) => setAuthorFilter(e.target.value)}
-                  className="h-7 px-2 rounded-[7px] bg-subtle border border-borderLight text-[11px] font-bold text-ink outline-none cursor-pointer"
-                >
-                  <option value="ALL">All users</option>
-                  {uniqueAuthors.map((au) => (
-                    <option key={au} value={au}>
-                      {au}
-                    </option>
-                  ))}
-                </select>
-
-                <div className="flex-1 relative">
-                  <Search className="w-3.5 h-3.5 text-lightMuted absolute left-2.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    value={commitQuery}
-                    onChange={(e) => setCommitQuery(e.target.value)}
-                    placeholder="过滤 SHA 或提交说明..."
-                    className="selectable-text w-full h-7 pl-7 pr-2 rounded-[7px] bg-subtle border border-borderLight text-[11px] text-ink outline-none focus:border-ink"
+                <div className="flex-1 overflow-y-auto p-3">
+                  <GitHubCommitList
+                    commits={filteredCommits}
+                    selectedSha={autoRunConfig.commitSha}
+                    onSelect={(c) => {
+                      updateAutoRunConfig({ commitSha: c.sha, branch: c.branch });
+                      onToast(`已切换评测目标快照至 #${c.sha}`);
+                    }}
+                    compact
                   />
                 </div>
               </div>
+            )}
+          </motion.aside>
+        )}
+      </AnimatePresence>
 
-              <div className="flex-1 overflow-y-auto p-3.5">
-                <GitHubCommitList
-                  commits={filteredCommits}
-                  selectedSha={autoRunConfig.commitSha}
-                  onSelect={(c) => {
-                    updateAutoRunConfig({ commitSha: c.sha, branch: c.branch });
-                    onToast(`已切换评测目标快照至 #${c.sha}`);
-                  }}
-                  compact
-                />
+      {/* ==================== FLOATING QUICK-RUN RESULT INSPECTOR ==================== */}
+      <AnimatePresence>
+        {quickRunResult && (
+          <motion.div
+            initial={{ opacity: 0, y: 16, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 12, scale: 0.97 }}
+            transition={SPRING_MODAL}
+            className={cn(
+              'absolute bottom-16 left-5 z-30 w-[440px] max-w-[calc(100vw-400px)] bg-white/95 backdrop-blur-md border-2 border-ink rounded-[14px] shadow-memphis-lg overflow-hidden'
+            )}
+          >
+            <div className="px-3.5 py-2.5 bg-canvas border-b border-borderLight flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span
+                  className={cn(
+                    'px-2 py-0.5 rounded-full text-[10px] font-black border shrink-0',
+                    quickRunResult.status === 'PASS'
+                      ? 'bg-teal-soft border-ink text-ink'
+                      : quickRunResult.status === 'WARN'
+                      ? 'bg-yellow-soft border-ink text-ink'
+                      : 'bg-red-50 border-[#DC2626] text-[#DC2626]'
+                  )}
+                >
+                  {quickRunResult.status}
+                </span>
+                <span className="text-xs font-black text-ink truncate">
+                  {quickRunResult.capName}
+                </span>
+                <span className="font-mono text-[10.5px] text-lightMuted shrink-0">
+                  {quickRunResult.durationMs}ms
+                </span>
               </div>
-            </Panel>
-          </PanelGroup>
-        </Panel>
-      </PanelGroup>
+              <button
+                type="button"
+                onClick={() => setQuickRunResult(null)}
+                title="关闭试跑结果"
+                className="p-1 rounded-md text-lightMuted hover:text-ink hover:bg-subtle cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="p-3.5 space-y-2 max-h-[220px] overflow-y-auto text-xs">
+              <p className="text-ink font-medium leading-relaxed selectable-text">
+                {quickRunResult.summary}
+              </p>
+
+              {quickRunResult.findings.length > 0 && (
+                <div className="space-y-1.5 pt-1 border-t border-borderLight">
+                  <div className="text-[10.5px] font-bold text-muted">
+                    发现明细（{quickRunResult.findings.length}）
+                  </div>
+                  {quickRunResult.findings.slice(0, 4).map((f, idx) => (
+                    <div
+                      key={idx}
+                      className="p-2 rounded-[8px] bg-canvas border border-borderLight text-[11px] space-y-0.5"
+                    >
+                      <div className="flex items-center gap-1.5 font-bold text-ink">
+                        <span className="font-mono text-[10px] px-1.5 py-0.2 rounded bg-yellow-soft border border-ink/40">
+                          {f.severity || 'INFO'}
+                        </span>
+                        <span className="truncate">{f.title || '检测项'}</span>
+                      </div>
+                      {f.location && (
+                        <div className="font-mono text-[10px] text-lightMuted truncate">
+                          {f.location}
+                        </div>
+                      )}
+                      {f.detail && (
+                        <div className="text-muted line-clamp-2">{f.detail}</div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {quickRunResult.reportPath && (
+                <div className="pt-1.5 border-t border-dashed border-borderLight font-mono text-[10.5px] text-muted truncate selectable-text">
+                  报告落盘：{quickRunResult.reportPath}
+                </div>
+              )}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ==================== SWITCH TEMPLATE UNSAVED CONFIRMATION MODAL ==================== */}
+      <MemphisModal
+        open={pendingSwitchTplId !== null}
+        onClose={() => setPendingSwitchTplId(null)}
+        maxWidth="max-w-[440px]"
+        heightClass="h-auto"
+      >
+        <div className="p-6 space-y-4 bg-white">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-[10px] bg-yellow-soft border-2 border-ink flex items-center justify-center text-ink shrink-0">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-black text-ink">切换模板将覆盖当前编排</h3>
+              <p className="text-xs text-muted mt-0.5">
+                即将载入「{pendingTplName}」
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-[10px] bg-canvas border border-borderLight p-3.5 text-xs text-muted leading-relaxed">
+            当前画布中的阶段编排与修改尚未保存，切换模板后<strong className="text-ink">不会保留当前编排内容</strong>。如需保留，请先点击右上角「保存模板」。
+          </div>
+
+          <div className="flex justify-end gap-2.5 pt-1">
+            <MemphisButton
+              variant="white"
+              size="sm"
+              onClick={() => setPendingSwitchTplId(null)}
+            >
+              取消
+            </MemphisButton>
+            <MemphisButton
+              variant="pink"
+              size="sm"
+              onClick={() => pendingSwitchTplId && applyTemplateSwitch(pendingSwitchTplId)}
+            >
+              确认切换（不保留当前内容）
+            </MemphisButton>
+          </div>
+        </div>
+      </MemphisModal>
     </div>
   );
 };

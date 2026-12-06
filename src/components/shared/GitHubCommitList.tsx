@@ -4,7 +4,7 @@ import { Check, Code2, Copy, GitCommitHorizontal } from 'lucide-react';
 import { AtomicCapability, CommitRecord } from '../../store/useEvalsStore';
 import { cn, SPRING_DAMPED } from '../ui/MemphisPrimitives';
 
-/** Crisp geometric icon for Atomic Capability cards matching Penpot */
+/** Crisp geometric icon for Atomic Capability cards */
 export const CapabilityMiniIcon: React.FC<{
   kind: AtomicCapability['iconKind'];
   dotColor?: string;
@@ -72,7 +72,7 @@ export const CapabilityMiniIcon: React.FC<{
 
 /**
  * GitHub-Style Compact Timeline Commit List
- * Exact match to Penpot 02 / 弹窗 04 / 弹窗 06:
+ * GitHub-style Commit Timeline List:
  * - Date header ("Commits on Nov 28, 2026") on continuous vertical spine
  * - Single clean bordered list container per date group with 1px row dividers (NO bulky per-commit cards!)
  * - Active selection highlighted cleanly in warm yellow-soft with left accent bar
