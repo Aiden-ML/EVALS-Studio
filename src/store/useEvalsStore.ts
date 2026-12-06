@@ -143,6 +143,10 @@ export interface TaskRecord {
   stages: EvalStageGroup[];
   reportMarkdown: string;
   logs: { ts: string; level: 'INFO' | 'PASS' | 'WARN' | 'ERR'; stage: string; text: string }[];
+  layers?: string[][];
+  reportPath?: string | null;
+  canResume?: boolean;
+  failFast?: boolean;
 }
 
 export interface ModelConfig {
@@ -273,7 +277,7 @@ interface EvalsState {
     boundReportId: string;
   };
   updateAutoRunConfig: (patch: Partial<EvalsState['autoRunConfig']>) => void;
-  startAutonomousEval: () => void;
+  startAutonomousEval: () => Promise<TaskRecord | null>;
 
   // Templates
   evalTemplates: EvalTemplate[];
@@ -285,11 +289,15 @@ interface EvalsState {
   deleteReportTemplate: (id: string) => void;
   saveReportTemplate: (tpl: ReportTemplate) => void;
 
-  // Tasks
+  // Tasks (real SSE orchestrated runs)
   tasks: TaskRecord[];
   selectedTaskId: string;
   selectTask: (id: string) => void;
   toggleTaskStageExpand: (taskId: string, stageId: string) => void;
+  subscribeTaskStream: (taskId: string) => void;
+  cancelTask: (taskId: string) => Promise<void>;
+  resumeTask: (taskId: string) => Promise<void>;
+  deleteTask: (taskId: string) => Promise<void>;
 
   // Models
   models: ModelConfig[];
@@ -311,6 +319,16 @@ interface EvalsState {
   deleteArchivedRepo: (repoId: string) => void;
   restoreArchivedChat: (repoId: string, chatId: string) => void;
   deleteArchivedChat: (repoId: string, chatId: string) => void;
+}
+
+const _activeTaskStreams = new Map<string, EventSource>();
+
+function closeTaskStream(taskId: string) {
+  const es = _activeTaskStreams.get(taskId);
+  if (es) {
+    es.close();
+    _activeTaskStreams.delete(taskId);
+  }
 }
 
 export const useEvalsStore = create<EvalsState>((set, get) => ({
@@ -357,6 +375,10 @@ export const useEvalsStore = create<EvalsState>((set, get) => ({
           },
         };
       });
+      // Re-subscribe live SSE streams for any persisted running tasks
+      data.tasks
+        .filter((tk) => tk.status === '运行中')
+        .forEach((tk) => get().subscribeTaskStream(tk.id));
     } catch {
       set({ backendOnline: false, hydrated: true });
     }
@@ -1021,60 +1043,31 @@ WHERE id IN (:sortedIds) FOR UPDATE;
   },
   updateAutoRunConfig: (patch) =>
     set((s) => ({ autoRunConfig: { ...s.autoRunConfig, ...patch } })),
-  startAutonomousEval: () => {
+  startAutonomousEval: async () => {
     const s = get();
+    const cleanLayers = s.autoLayers.filter((l) => l.length > 0);
+    if (cleanLayers.length === 0) return null;
     const repo = s.repos.find((r) => r.id === s.autoRunConfig.repoId) || s.repos[0];
-    if (!repo) return;
-    const totalCards = Math.max(3, s.autoLayers.reduce((acc, l) => acc + l.length, 0) + 1);
-    const newTaskId = 'task-' + Date.now();
-    const newTask: TaskRecord = {
-      id: newTaskId,
-      name: s.autoRunConfig.evalName || '自主编排评测任务',
-      repoId: repo.id,
-      repoName: repo.name,
-      branch: s.autoRunConfig.branch,
-      commitSha: s.autoRunConfig.commitSha,
+    const created = await api.startTask({
+      name: s.autoRunConfig.evalName.trim() || `${repo?.name || 'EVALS'} · 自主编排评测`,
+      layers: cleanLayers,
+      repoId: repo?.id,
+      branch: s.autoRunConfig.branch || repo?.branches?.[0] || 'main',
+      commitSha: s.autoRunConfig.commitSha || repo?.commits?.[0]?.sha || '',
       driver: '人工',
-      status: '运行中',
-      progressPct: 35,
-      createdAt: Date.now(),
-      timeLabel: '刚刚',
-      modelsLabel: `${s.autoRunConfig.primaryModel} × ${s.autoRunConfig.candidateModels.join(' / ')}`,
-      savePath: repo.customReportDir || s.defaultReportDir,
-      cardStates: Array.from({ length: totalCards }, (_, i) =>
-        i === 0 ? 'done' : i === 1 ? 'running' : 'pending'
-      ),
-      stages: s.autoLayers.map((layer, idx) => ({
-        id: `auto-st-${idx}`,
-        stageLabel: `Stage ${idx + 1}`,
-        title: idx === 0 ? '顶层 · 基础检查' : idx === 1 ? '中层 · 同步 / 交叉评测' : `第 ${idx + 1} 层评测`,
-        modeTag: idx === 0 ? '串行' : `并行 · ${layer.length} 项`,
-        status: idx === 0 ? 'done' : idx === 1 ? 'running' : 'pending',
-        summaryText: idx === 0 ? `已完成 ${layer.length}/${layer.length}` : idx === 1 ? `进行中 1/${Math.max(1, layer.length)}` : '未执行',
-        expanded: idx === 1,
-        items: layer.map((cid, ci) => {
-          const cap = s.capabilities.find((c) => c.id === cid);
-          return {
-            id: `${cid}-${ci}`,
-            name: cap?.name || cid,
-            mode: cap?.tag || '沙箱',
-            status: idx === 0 ? 'done' : idx === 1 && ci === 0 ? 'running' : 'pending',
-            duration: idx === 0 ? '1.1s' : undefined,
-          };
-        }),
-      })),
-      reportMarkdown: RENDERED_TASK_REPORT_MD,
-      logs: [
-        { ts: '16:10:01', level: 'INFO', stage: 'Stage1', text: `Mounting ${repo.name}@${s.autoRunConfig.commitSha} in isolated worktree` },
-        { ts: '16:10:03', level: 'PASS', stage: 'Stage1', text: 'Top-level static & dual-model checks passed (1.1s)' },
-        { ts: '16:10:05', level: 'INFO', stage: 'Stage2', text: `Running cross-eval with ${s.autoRunConfig.candidateModels.join(', ')}...` },
-      ],
-    };
+      primaryModel: s.autoRunConfig.primaryModel,
+      candidateModels: s.autoRunConfig.candidateModels,
+      evalMode: '交叉评测',
+      reportTemplateId: s.autoRunConfig.boundReportId || 'rtpl-1',
+      failFast: s.autoFailFast,
+    });
     set((st) => ({
-      tasks: [newTask, ...st.tasks],
-      selectedTaskId: newTaskId,
+      tasks: [created, ...st.tasks.filter((t) => t.id !== created.id)],
+      selectedTaskId: created.id,
       activeModal: 'tasks',
     }));
+    get().subscribeTaskStream(created.id);
+    return created;
   },
 
   evalTemplates: [],
@@ -1140,6 +1133,85 @@ WHERE id IN (:sortedIds) FOR UPDATE;
             }
       ),
     })),
+  subscribeTaskStream: (taskId) => {
+    if (!taskId || _activeTaskStreams.has(taskId)) return;
+    if (typeof EventSource === 'undefined') return;
+
+    const es = new EventSource(api.getTaskStreamUrl(taskId));
+    _activeTaskStreams.set(taskId, es);
+
+    const mergeSnapshot = (incoming: TaskRecord) => {
+      set((s) => {
+        const existing = s.tasks.find((t) => t.id === incoming.id);
+        const mergedStages = existing
+          ? incoming.stages.map((st) => {
+              const prev = existing.stages.find((p) => p.id === st.id);
+              return prev ? { ...st, expanded: prev.expanded } : st;
+            })
+          : incoming.stages;
+        const mergedTask: TaskRecord = { ...incoming, stages: mergedStages };
+        const exists = Boolean(existing);
+        return {
+          tasks: exists
+            ? s.tasks.map((t) => (t.id === incoming.id ? mergedTask : t))
+            : [mergedTask, ...s.tasks],
+        };
+      });
+      if (incoming.status === '已通过' || incoming.status === '异常') {
+        closeTaskStream(taskId);
+      }
+    };
+
+    es.addEventListener('snapshot', (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent).data) as TaskRecord;
+        mergeSnapshot(parsed);
+      } catch {
+        // ignore malformed frame
+      }
+    });
+
+    es.addEventListener('task_completed', () => {
+      closeTaskStream(taskId);
+      // Safety sync from SQLite to guarantee 100% final report state even across proxy buffering
+      void api
+        .getTask(taskId)
+        .then((latest) => mergeSnapshot(latest))
+        .catch(() => {});
+    });
+
+    es.onerror = () => {
+      // Close on unrecoverable error so we don't spin infinite retries on deleted tasks
+      if (es.readyState === EventSource.CLOSED) {
+        _activeTaskStreams.delete(taskId);
+      }
+    };
+  },
+  cancelTask: async (taskId) => {
+    const updated = await api.cancelTask(taskId);
+    set((s) => ({
+      tasks: s.tasks.map((t) => (t.id === taskId ? updated : t)),
+    }));
+  },
+  resumeTask: async (taskId) => {
+    const updated = await api.resumeTask(taskId);
+    set((s) => ({
+      tasks: s.tasks.map((t) => (t.id === taskId ? updated : t)),
+    }));
+    get().subscribeTaskStream(taskId);
+  },
+  deleteTask: async (taskId) => {
+    closeTaskStream(taskId);
+    await api.deleteTask(taskId);
+    set((s) => {
+      const remaining = s.tasks.filter((t) => t.id !== taskId);
+      return {
+        tasks: remaining,
+        selectedTaskId:
+          s.selectedTaskId === taskId ? remaining[0]?.id || '' : s.selectedTaskId,
+      };
+    });
+  },
 
   models: [],
   toggleModel: (id) => {

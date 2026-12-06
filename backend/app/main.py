@@ -4,8 +4,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .config import settings
-from .database import Base, SessionLocal, engine
-from .routers import archive, bootstrap, capabilities, conversations, models, repos, templates
+from .database import Base, SessionLocal, engine, ensure_sqlite_migrations
+from .routers import archive, bootstrap, capabilities, conversations, models, repos, tasks, templates
 from .seed import seed_initial_data
 
 
@@ -13,6 +13,7 @@ from .seed import seed_initial_data
 async def lifespan(_app: FastAPI):
     settings.ensure_dirs()
     Base.metadata.create_all(bind=engine)
+    ensure_sqlite_migrations(engine)
     db = SessionLocal()
     try:
         await seed_initial_data(db)
@@ -33,6 +34,7 @@ app.add_middleware(
 
 app.include_router(bootstrap.router)
 app.include_router(capabilities.router)
+app.include_router(tasks.router)
 app.include_router(repos.router)
 app.include_router(models.router)
 app.include_router(templates.router)

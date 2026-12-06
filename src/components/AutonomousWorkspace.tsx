@@ -71,6 +71,7 @@ export const AutonomousWorkspace: React.FC<{ onToast: (msg: string) => void }> =
   const [authorFilter, setAuthorFilter] = useState('ALL');
   const [commitQuery, setCommitQuery] = useState('');
   const [addingCandidateOpen, setAddingCandidateOpen] = useState(false);
+  const [startingEval, setStartingEval] = useState(false);
   const [runningCapId, setRunningCapId] = useState<string | null>(null);
   const [quickRunResult, setQuickRunResult] = useState<{
     capId: string;
@@ -116,7 +117,12 @@ export const AutonomousWorkspace: React.FC<{ onToast: (msg: string) => void }> =
   const handleRequestSelectTemplate = (target: string | '__BLANK__') => {
     setTplDropdownOpen(false);
     if (target === autoActiveTemplateId) return;
-    if (target === '__BLANK__' && autoActiveTemplateId === null && !autoDirty) return;
+    const isAlreadyBlank =
+      autoActiveTemplateId === null &&
+      !autoDirty &&
+      autoLayers.length === 1 &&
+      autoLayers[0].length === 0;
+    if (target === '__BLANK__' && isAlreadyBlank) return;
 
     // Warn user if they edited the canvas before switching templates!
     if (autoDirty) {
@@ -363,19 +369,27 @@ export const AutonomousWorkspace: React.FC<{ onToast: (msg: string) => void }> =
           variant="pink"
           size="sm"
           pill={false}
-          onClick={() => {
+          disabled={startingEval}
+          onClick={async () => {
             const hasAny = autoLayers.some((l) => l.length > 0);
             if (!hasAny) {
               onToast('请至少在画布中添加 1 项评测能力再开始评测');
               return;
             }
-            startAutonomousEval();
-            onToast('已启动自主编排评测任务');
+            setStartingEval(true);
+            try {
+              await startAutonomousEval();
+              onToast('已启动真实分层编排评测（SSE 实时推流中）');
+            } catch (err) {
+              onToast(`启动评测失败：${err instanceof Error ? err.message : '后端未连接'}`);
+            } finally {
+              setStartingEval(false);
+            }
           }}
           className="h-9 px-4 rounded-[10px] font-black"
         >
           <Play className="w-3.5 h-3.5 fill-ink" />
-          <span>开始评测</span>
+          <span>{startingEval ? '启动中...' : '开始评测'}</span>
         </MemphisButton>
 
         <button

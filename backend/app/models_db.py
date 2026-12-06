@@ -123,3 +123,6 @@ class TaskRecordDB(Base):
     stages_json: Mapped[str] = mapped_column(Text, default="[]")
     report_markdown: Mapped[str] = mapped_column(Text, default="")
     logs_json: Mapped[str] = mapped_column(Text, default="[]")
+    layers_json: Mapped[str] = mapped_column(Text, default="[]")
+    checkpoint_json: Mapped[str] = mapped_column(Text, default="{}")
+    report_path: Mapped[str | None] = mapped_column(Text, nullable=True)

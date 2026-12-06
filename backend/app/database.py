@@ -1,6 +1,6 @@
 from collections.abc import Generator
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from .config import settings
@@ -35,3 +35,17 @@ def get_db() -> Generator[Session, None, None]:
         yield db
     finally:
         db.close()
+
+
+def ensure_sqlite_migrations(bind_engine=engine) -> None:
+    """Apply lightweight additive SQLite column upgrades so existing local DBs stay compatible."""
+    with bind_engine.begin() as conn:
+        cols = {row[1] for row in conn.execute(text("PRAGMA table_info(tasks)")).fetchall()}
+        if not cols:
+            return
+        if "layers_json" not in cols:
+            conn.execute(text("ALTER TABLE tasks ADD COLUMN layers_json TEXT DEFAULT '[]'"))
+        if "checkpoint_json" not in cols:
+            conn.execute(text("ALTER TABLE tasks ADD COLUMN checkpoint_json TEXT DEFAULT '{}'"))
+        if "report_path" not in cols:
+            conn.execute(text("ALTER TABLE tasks ADD COLUMN report_path TEXT"))
