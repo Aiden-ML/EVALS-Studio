@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from .config import settings
 from .core.orchestrator import recover_orphaned_running_tasks
 from .database import Base, SessionLocal, engine, ensure_sqlite_migrations
-from .routers import archive, bootstrap, capabilities, conversations, models, repos, tasks, templates
+from .routers import agent, archive, bootstrap, capabilities, conversations, models, repos, tasks, templates
 from .seed import seed_initial_data
 
 
@@ -37,6 +37,7 @@ app.add_middleware(
 app.include_router(bootstrap.router)
 app.include_router(capabilities.router)
 app.include_router(tasks.router)
+app.include_router(agent.router)
 app.include_router(repos.router)
 app.include_router(models.router)
 app.include_router(templates.router)

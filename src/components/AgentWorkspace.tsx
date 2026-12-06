@@ -1068,6 +1068,11 @@ export const AgentWorkspace: React.FC<{ onToast: (msg: string) => void }> = ({ o
                   value={inputValue}
                   onChange={(e) => handleInputChange(e.target.value)}
                   onKeyDown={(e) => {
+                    if (e.key === 'Escape' && slashOpen) {
+                      e.preventDefault();
+                      setSlashOpen(false);
+                      return;
+                    }
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault();
                       handleSend();
@@ -1173,14 +1178,14 @@ export const AgentWorkspace: React.FC<{ onToast: (msg: string) => void }> = ({ o
                       type="button"
                       whileTap={{ scale: 0.9 }}
                       onClick={() => {
-                        setIsRecording((r) => !r);
-                        if (!isRecording) {
-                          onToast('语音听写已开启');
-                        } else {
-                          setInputValue((prev) =>
-                            prev ? prev : '请帮我对当前分支执行并发死锁与等价类边界复测'
-                          );
+                        const SpeechRecognitionCtor =
+                          (window as unknown as Record<string, unknown>).SpeechRecognition ||
+                          (window as unknown as Record<string, unknown>).webkitSpeechRecognition;
+                        if (!SpeechRecognitionCtor) {
+                          onToast('当前浏览器不支持原生语音听写，请直接输入评测指令');
+                          return;
                         }
+                        setIsRecording((r) => !r);
                       }}
                       title="语音输入"
                       className={cn(
