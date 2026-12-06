@@ -12,7 +12,7 @@
   }
 }
 
-/* Clean flat canvas background (dot-grid removed per user's updated prototype) */
+/* Neutral workspace canvas background */
 .bg-pixel-grid {
   background-color: #F8FAFC;
 }

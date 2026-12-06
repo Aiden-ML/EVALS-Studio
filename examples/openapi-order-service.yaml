@@ -1,0 +1,72 @@
+openapi: 3.0.3
+info:
+  title: EVALS Demo Order Service
+  version: 1.0.0
+  description: Sample OpenAPI contract for demonstrating contract validation and boundary fuzzing in EVALS-Studio.
+paths:
+  /api/v1/orders:
+    post:
+      summary: Create an order with idempotency key
+      operationId: createOrder
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 8
+            maxLength: 64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_id, sku_id, quantity, amount_cents]
+              properties:
+                user_id:
+                  type: string
+                  minLength: 1
+                sku_id:
+                  type: string
+                  minLength: 1
+                quantity:
+                  type: integer
+                  minimum: 1
+                  maximum: 99
+                amount_cents:
+                  type: integer
+                  minimum: 1
+      responses:
+        "201":
+          description: Order created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [order_id, status]
+                properties:
+                  order_id:
+                    type: string
+                  status:
+                    type: string
+                    enum: [PENDING, PAID]
+        "400":
+          description: Invalid input parameters
+        "409":
+          description: Duplicate idempotency key or insufficient stock
+  /api/v1/orders/{order_id}:
+    get:
+      summary: Get order details by ID
+      operationId: getOrder
+      parameters:
+        - name: order_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Order found
+        "404":
+          description: Order not found

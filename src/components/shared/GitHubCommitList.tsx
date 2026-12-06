@@ -1,81 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
 import { Check, Code2, Copy, GitCommitHorizontal } from 'lucide-react';
-import { AtomicCapability, CommitRecord } from '../../store/useEvalsStore';
+import { CommitRecord } from '../../store/useEvalsStore';
 import { cn, SPRING_DAMPED } from '../ui/MemphisPrimitives';
 
-/** Crisp geometric icon for Atomic Capability cards */
-export const CapabilityMiniIcon: React.FC<{
-  kind: AtomicCapability['iconKind'];
-  dotColor?: string;
-}> = ({ kind, dotColor = '#0F172A' }) => {
-  return (
-    <div
-      className="w-7 h-7 rounded-[7px] border-[1.5px] border-ink flex items-center justify-center shrink-0"
-      style={{
-        backgroundColor:
-          dotColor === '#FF71CE'
-            ? '#FCE7F3'
-            : dotColor === '#86CCCA'
-            ? '#CCFBF1'
-            : '#FEF9C3',
-      }}
-    >
-      {kind === 'dual' && (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-          <circle cx="6" cy="8" r="3.5" stroke="#0F172A" strokeWidth="1.6" />
-          <circle cx="10" cy="8" r="3.5" stroke="#0F172A" strokeWidth="1.6" />
-        </svg>
-      )}
-      {kind === 'check' && (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-          <path d="M3.5 8.5L6.5 11.5L12.5 4.5" stroke="#0F172A" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      )}
-      {kind === 'code' && (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-          <path d="M5.5 5L2.5 8L5.5 11M10.5 5L13.5 8L10.5 11" stroke="#0F172A" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      )}
-      {kind === 'partition' && (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-          <rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1" stroke="#0F172A" strokeWidth="1.5" />
-          <rect x="9" y="2.5" width="4.5" height="4.5" rx="1" stroke="#0F172A" strokeWidth="1.5" />
-          <rect x="2.5" y="9" width="11" height="4.5" rx="1" stroke="#0F172A" strokeWidth="1.5" />
-        </svg>
-      )}
-      {kind === 'boundary' && (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-          <path d="M3 3v10M13 3v10M5.5 8h5" stroke="#0F172A" strokeWidth="1.7" strokeLinecap="round" />
-        </svg>
-      )}
-      {kind === 'db' && (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-          <ellipse cx="8" cy="4.2" rx="4.8" ry="2" stroke="#0F172A" strokeWidth="1.5" />
-          <path d="M3.2 4.2v7.6c0 1.1 2.15 2 4.8 2s4.8-.9 4.8-2V4.2" stroke="#0F172A" strokeWidth="1.5" />
-          <path d="M3.2 8c0 1.1 2.15 2 4.8 2s4.8-.9 4.8-2" stroke="#0F172A" strokeWidth="1.5" />
-        </svg>
-      )}
-      {kind === 'rag' && (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-          <path d="M8 2L9.6 6.4L14 8L9.6 9.6L8 14L6.4 9.6L2 8L6.4 6.4L8 2Z" stroke="#0F172A" strokeWidth="1.5" strokeLinejoin="round" />
-        </svg>
-      )}
-      {kind === 'bars' && (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-          <path d="M4 12V8M8 12V4M12 12V6.5" stroke="#0F172A" strokeWidth="2" strokeLinecap="round" />
-        </svg>
-      )}
-    </div>
-  );
-};
-
 /**
- * GitHub-Style Compact Timeline Commit List
- * GitHub-style Commit Timeline List:
- * - Date header ("Commits on Nov 28, 2026") on continuous vertical spine
- * - Single clean bordered list container per date group with 1px row dividers (NO bulky per-commit cards!)
- * - Active selection highlighted cleanly in warm yellow-soft with left accent bar
+ * Compact GitHub-style commit timeline list grouped by date.
  */
 export const GitHubCommitList: React.FC<{
   commits: CommitRecord[];

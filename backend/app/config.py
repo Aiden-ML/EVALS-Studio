@@ -16,6 +16,9 @@ class Settings(BaseSettings):
     app_name: str = "EVALS-Studio Backend"
     host: str = "127.0.0.1"
     port: int = 8000
+    # Optional API bearer token for non-localhost/team deployments (empty = local single-user mode)
+    api_token: str = ""
+    enable_api_docs: bool = True
     cors_origins: list[str] = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",

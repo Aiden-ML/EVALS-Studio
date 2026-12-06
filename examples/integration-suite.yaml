@@ -1,0 +1,14 @@
+name: Demo Order Persistence & Idempotency Suite
+testcases:
+  - name: Create ledger table and verify non-negative balance constraint
+    steps:
+      - type: sql
+        db_path: ":memory:"
+        query: |
+          CREATE TABLE wallet (id TEXT PRIMARY KEY, balance INTEGER NOT NULL CHECK(balance >= 0));
+          INSERT INTO wallet (id, balance) VALUES ('u-100', 500);
+          UPDATE wallet SET balance = balance - 200 WHERE id = 'u-100' AND balance >= 200;
+          SELECT balance FROM wallet WHERE id = 'u-100';
+        assertions:
+          - row_count == 1
+          - first_value == 300

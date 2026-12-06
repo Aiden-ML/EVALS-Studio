@@ -4,6 +4,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
+from ..core.guardrails import validate_report_dir
 from ..database import get_db
 from ..models_db import ConversationDB, RepoDB
 from ..schemas import CommitDiffOut, RepoCreateIn, RepoOut, RepoPatchIn, RepoReorderIn
@@ -29,6 +30,12 @@ def list_repos(db: Session = Depends(get_db)):
 async def create_repo(body: RepoCreateIn, db: Session = Depends(get_db)):
     if not body.name.strip() or not body.address.strip():
         raise HTTPException(status_code=400, detail="仓库名称和地址不能为空")
+    custom_dir = None
+    if body.customReportDir and body.customReportDir.strip():
+        try:
+            custom_dir = validate_report_dir(body.customReportDir)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     now_ms = int(time.time() * 1000)
     repo_id = f"repo-{now_ms}"
     ws = ensure_repo_workspace(repo_id)
@@ -41,7 +48,7 @@ async def create_repo(body: RepoCreateIn, db: Session = Depends(get_db)):
         name=body.name.strip(),
         type=body.type,
         address=body.address.strip(),
-        custom_report_dir=body.customReportDir or str(ws["reports"]),
+        custom_report_dir=custom_dir or str(ws["reports"]),
         pinned=False,
         sort_order=max_order,
         archived=False,
@@ -91,7 +98,13 @@ async def update_repo(repo_id: str, body: RepoPatchIn, db: Session = Depends(get
     if body.name is not None:
         row.name = body.name.strip()
     if body.customReportDir is not None:
-        row.custom_report_dir = body.customReportDir
+        if body.customReportDir.strip():
+            try:
+                row.custom_report_dir = validate_report_dir(body.customReportDir)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        else:
+            row.custom_report_dir = None
     if body.pinned is not None:
         row.pinned = body.pinned
     if body.address is not None and body.address.strip() != row.address:

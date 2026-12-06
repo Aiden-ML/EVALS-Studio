@@ -3,6 +3,7 @@ node_modules/
 dist/
 .vite/
 *.tsbuildinfo
+*.tsbuildinfo
 
 # Python & uv
 backend/.venv/

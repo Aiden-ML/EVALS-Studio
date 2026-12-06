@@ -1,0 +1,34 @@
+{
+  "rag_samples": [
+    {
+      "query": "EVALS-Studio 默认支持多少项原生原子评测能力？",
+      "actual_output": "EVALS-Studio 当前提供 5 大生命周期分类共 18 项原生原子评测能力，覆盖代码安全审阅、黑盒契约、集成与性能基线、回归验收以及 AI RAG/Agent 评测。",
+      "expected_output": "18 项原生原子评测能力，分布在 5 个生命周期分类中。",
+      "retrieval_context": [
+        "EVALS-Studio 注册了 18 项全生命周期原生原子评测能力，归属 5 大分类：代码审阅与静态安全（5）、黑盒与接口契约测试（3）、集成与系统并发测试（4）、回归执行与需求验收（2）、AI 能力与安全评测（4）。"
+      ]
+    }
+  ],
+  "agent_samples": [
+    {
+      "input": "请扫描当前仓库依赖包是否存在已知 CVE 漏洞",
+      "actual_output": "已完成依赖清单解析与在线 CVE 查询，共扫描 434 项依赖，检出 0 个已知 CVE。",
+      "tools_called": [
+        {
+          "name": "run_eval_pipeline",
+          "arguments": {
+            "layers": [["cap-sca"]]
+          }
+        }
+      ],
+      "expected_tools": [
+        {
+          "name": "run_eval_pipeline",
+          "arguments": {
+            "layers": [["cap-sca"]]
+          }
+        }
+      ]
+    }
+  ]
+}

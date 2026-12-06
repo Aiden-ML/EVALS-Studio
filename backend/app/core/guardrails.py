@@ -4,7 +4,9 @@ import asyncio
 import re
 import time
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 # Common credential patterns redacted before outbound LLM calls or report persistence.
 SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
@@ -81,3 +83,55 @@ def scan_secret_leaks(diff_or_code: str) -> list[dict[str, Any]]:
                 )
                 break
     return hits
+
+
+_FORBIDDEN_REPORT_PREFIXES = (
+    "/etc",
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/boot",
+    "/proc",
+    "/sys",
+    "c:/windows",
+    "c:/program files",
+    "c:/program files (x86)",
+)
+
+_BLOCKED_SSRF_HOSTS = {
+    "169.254.169.254",
+    "169.254.170.2",
+    "metadata.google.internal",
+    "metadata.azure.com",
+    "metadata",
+}
+
+
+def validate_report_dir(path_str: str) -> str:
+    """Validate report persistence directory against path traversal and OS system directories."""
+    cleaned = (path_str or "").strip()
+    if not cleaned:
+        raise ValueError("报告目录路径不能为空")
+    if "\x00" in cleaned:
+        raise ValueError("报告目录包含非法空字节")
+    parts = re.split(r"[\\/]+", cleaned)
+    if ".." in parts:
+        raise ValueError("安全拦截：报告目录不允许包含 '..' 路径穿越段")
+
+    normalized = Path(cleaned).expanduser().as_posix().lower().rstrip("/")
+    for prefix in _FORBIDDEN_REPORT_PREFIXES:
+        if normalized == prefix or normalized.startswith(prefix + "/"):
+            raise ValueError(f"安全拦截：禁止将报告写入受保护系统目录 ({cleaned})")
+    return cleaned
+
+
+def validate_outbound_url(url: str) -> str:
+    """Validate outbound HTTP(S) targets and block cloud metadata SSRF endpoints."""
+    cleaned = (url or "").strip()
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError(f"非法目标 URL：仅允许 http:// 或 https:// 协议 ({cleaned})")
+    host = (parsed.hostname or "").lower().strip(".")
+    if not host or host in _BLOCKED_SSRF_HOSTS:
+        raise ValueError(f"安全拦截：禁止访问云元数据或受限目标地址 ({host})")
+    return cleaned
