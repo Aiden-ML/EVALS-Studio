@@ -196,8 +196,6 @@ export const SKILLS_LIST = [
   { id: 'technical-writing', name: 'technical-writing', desc: '需求与接口文档对齐核验' },
 ];
 
-const RENDERED_TASK_REPORT_MD = `# 评测报告\n\n> 等待编排引擎输出...`;
-
 interface EvalsState {
   backendOnline: boolean;
   hydrated: boolean;
@@ -271,6 +269,7 @@ interface EvalsState {
     evalName: string;
     primaryModel: string;
     candidateModels: string[];
+    evalMode: '同步评测' | '交叉评测';
     repoId: string;
     branch: string;
     commitSha: string;
@@ -1022,6 +1021,7 @@ WHERE id IN (:sortedIds) FOR UPDATE;
             tpl.candidateModels.length > 0
               ? [...tpl.candidateModels]
               : s.autoRunConfig.candidateModels,
+          evalMode: tpl.evalMode || s.autoRunConfig.evalMode,
           boundReportId: tpl.boundReportTemplateId || s.autoRunConfig.boundReportId,
         },
       };
@@ -1036,6 +1036,7 @@ WHERE id IN (:sortedIds) FOR UPDATE;
     evalName: '',
     primaryModel: '',
     candidateModels: [],
+    evalMode: '交叉评测',
     repoId: '',
     branch: 'main',
     commitSha: '',
@@ -1057,7 +1058,7 @@ WHERE id IN (:sortedIds) FOR UPDATE;
       driver: '人工',
       primaryModel: s.autoRunConfig.primaryModel,
       candidateModels: s.autoRunConfig.candidateModels,
-      evalMode: '交叉评测',
+      evalMode: s.autoRunConfig.evalMode,
       reportTemplateId: s.autoRunConfig.boundReportId || 'rtpl-1',
       failFast: s.autoFailFast,
     });

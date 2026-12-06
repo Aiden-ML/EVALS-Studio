@@ -10,7 +10,11 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.capabilities.base import CapabilityResult, EvalContext, Finding
-from app.core.orchestrator import create_orchestrated_task_record, run_orchestrated_task
+from app.core.orchestrator import (
+    create_orchestrated_task_record,
+    recover_orphaned_running_tasks,
+    run_orchestrated_task,
+)
 from app.database import Base
 from app.models_db import TaskRecordDB
 
@@ -261,3 +265,173 @@ def test_sqlite_migration_helper_adds_columns_idempotently(tmp_path: Path):
     ensure_sqlite_migrations(eng)
     assert TaskRecordDB.__tablename__ == "tasks"
     eng.dispose()
+
+
+def test_task_run_input_validation_boundaries(client: TestClient):
+    # Unknown capability ID rejected with 400
+    r1 = client.post("/api/tasks/run", json={"name": "bad-cap", "layers": [["cap-does-not-exist"]]})
+    assert r1.status_code == 400
+    assert "未注册" in r1.json()["detail"]
+
+    # Exceeding max 12 layers rejected with 400
+    r2 = client.post("/api/tasks/run", json={"name": "too-deep", "layers": [["cap-lint"] for _ in range(13)]})
+    assert r2.status_code == 400
+    assert "12" in r2.json()["detail"]
+
+    # Exceeding max 36 capabilities rejected with 400
+    r3 = client.post(
+        "/api/tasks/run",
+        json={"name": "too-wide", "layers": [["cap-lint"] * 10 for _ in range(4)]},
+    )
+    assert r3.status_code == 400
+    assert "36" in r3.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_fail_fast_disabled_runs_downstream_stage_despite_blocker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    db_file = tmp_path / "nofailfast.db"
+    eng = create_engine(f"sqlite:///{db_file.as_posix()}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=eng)
+    sf = sessionmaker(autocommit=False, autoflush=False, bind=eng)
+
+    executed: list[str] = []
+
+    async def _exec(cap_id: str, ctx: EvalContext, *, timeout_sec: float = 120.0) -> CapabilityResult:
+        executed.append(cap_id)
+        if cap_id == "cap-lint":
+            return CapabilityResult(
+                capability_id=cap_id,
+                capability_name="代码规范",
+                status="BLOCK",
+                duration_ms=20,
+                summary="阻断项",
+            )
+        return CapabilityResult(
+            capability_id=cap_id,
+            capability_name="性能基线",
+            status="PASS",
+            duration_ms=25,
+            summary="下游继续完成",
+        )
+
+    monkeypatch.setattr("app.core.orchestrator.execute_capability", _exec)
+    db = sf()
+    try:
+        row = create_orchestrated_task_record(
+            db,
+            name="关闭熔断继续执行验证",
+            layers=[["cap-lint"], ["cap-perf"]],
+            fail_fast=False,
+        )
+        task_id = row.id
+    finally:
+        db.close()
+
+    out = await run_orchestrated_task(task_id, session_factory=sf)
+    eng.dispose()
+    assert out is not None
+    assert executed == ["cap-lint", "cap-perf"]
+    assert out["stages"][1]["status"] == "done"
+    assert out["canResume"] is False
+    assert out["progressPct"] == 100
+
+
+def test_rest_midflight_cancel_and_resume_to_completion(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    slow_first_run = {"enabled": True}
+
+    async def _cancellable_exec(cap_id: str, ctx: EvalContext, *, timeout_sec: float = 120.0) -> CapabilityResult:
+        if slow_first_run["enabled"]:
+            await asyncio.sleep(5.0)
+        return CapabilityResult(
+            capability_id=cap_id,
+            capability_name=cap_id,
+            status="PASS",
+            duration_ms=15,
+            summary=f"{cap_id} completed",
+        )
+
+    monkeypatch.setattr("app.core.orchestrator.execute_capability", _cancellable_exec)
+
+    with client:
+        created = client.post(
+            "/api/tasks/run",
+            json={"name": "中途取消与断点续跑", "layers": [["cap-lint"], ["cap-perf"]], "failFast": True},
+        )
+        assert created.status_code == 200
+        task_id = created.json()["id"]
+
+        # Cancel actively running task mid-flight
+        cancel_resp = client.post(f"/api/tasks/{task_id}/cancel")
+        assert cancel_resp.status_code == 200
+
+        # Wait briefly via SSE stream until cancellation terminal state is persisted
+        with client.stream("GET", f"/api/tasks/{task_id}/stream") as resp:
+            for line in resp.iter_lines():
+                if line.startswith("event: task_completed"):
+                    break
+
+        after_cancel = client.get(f"/api/tasks/{task_id}").json()
+        assert after_cancel["status"] == "异常"
+        assert after_cancel["canResume"] is True
+
+        # Switch mock to fast completion and resume via REST API
+        slow_first_run["enabled"] = False
+        resumed = client.post(f"/api/tasks/{task_id}/resume")
+        assert resumed.status_code == 200
+
+        with client.stream("GET", f"/api/tasks/{task_id}/stream") as resp:
+            for line in resp.iter_lines():
+                if line.startswith("event: task_completed"):
+                    break
+
+        final = client.get(f"/api/tasks/{task_id}").json()
+        assert final["status"] == "已通过"
+        assert final["progressPct"] == 100
+        assert final["canResume"] is False
+
+        # Resuming an already completed task must return 400
+        bad_resume = client.post(f"/api/tasks/{task_id}/resume")
+        assert bad_resume.status_code == 400
+
+
+def test_task_api_404_boundaries(client: TestClient):
+    missing = "task-nonexistent-999"
+    assert client.get(f"/api/tasks/{missing}").status_code == 404
+    assert client.get(f"/api/tasks/{missing}/stream").status_code == 404
+    assert client.post(f"/api/tasks/{missing}/cancel").status_code == 404
+    assert client.post(f"/api/tasks/{missing}/resume").status_code == 404
+    assert client.delete(f"/api/tasks/{missing}").status_code == 404
+
+
+def test_orphan_running_task_recovery_on_server_restart(tmp_path: Path):
+    db_file = tmp_path / "orphan.db"
+    eng = create_engine(f"sqlite:///{db_file.as_posix()}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=eng)
+    sf = sessionmaker(autocommit=False, autoflush=False, bind=eng)
+
+    db = sf()
+    try:
+        row = create_orchestrated_task_record(
+            db,
+            name="重启中断孤儿任务",
+            layers=[["cap-lint"], ["cap-perf"]],
+        )
+        task_id = row.id
+        assert row.status == "运行中"
+
+        recovered = recover_orphaned_running_tasks(db)
+        assert recovered == 1
+
+        refreshed = db.get(TaskRecordDB, task_id)
+        assert refreshed is not None
+        assert refreshed.status == "异常"
+        assert "服务重启导致任务中断" in refreshed.logs_json
+    finally:
+        db.close()
+        eng.dispose()

@@ -4,6 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .config import settings
+from .core.orchestrator import recover_orphaned_running_tasks
 from .database import Base, SessionLocal, engine, ensure_sqlite_migrations
 from .routers import archive, bootstrap, capabilities, conversations, models, repos, tasks, templates
 from .seed import seed_initial_data
@@ -16,6 +17,7 @@ async def lifespan(_app: FastAPI):
     ensure_sqlite_migrations(engine)
     db = SessionLocal()
     try:
+        recover_orphaned_running_tasks(db)
         await seed_initial_data(db)
     finally:
         db.close()
