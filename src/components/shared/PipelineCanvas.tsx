@@ -72,6 +72,13 @@ const CAP_DETAIL_MAP: Record<string, CapRichDetail> = {
     checks: ['静态安全漏洞引擎扫描', '接口鉴权与越权访问审计', 'OWASP Top 10 与注入风险定位'],
     output: '输出安全缺陷分级清单（P0–P2）、定位行号与加固建议。',
   },
+  'cap-sca': {
+    brief: '解析多语言依赖清单与锁文件，排查已知 CVE/GHSA 与供应链投毒风险。',
+    detail:
+      '自动扫描仓库内的 Python（pyproject.toml / uv.lock / requirements.txt）、npm（package.json / package-lock.json）与 Go（go.mod）依赖清单，联网查询 OSV 开源漏洞库匹配已知 CVE，并检查未锁版本通配符、明文 HTTP 镜像源与锁文件缺失等供应链卫生问题。',
+    checks: ['多语言依赖与锁文件自动解析', 'OSV 开源漏洞库 CVE / GHSA 匹配', '通配符版本与缺失锁文件供应链审计'],
+    output: '输出漏洞清单（CVE 编号、影响包版本、严重级别）与升级修复建议。',
+  },
   'cap-eq': {
     brief: '基于接口契约自动划分有效/无效等价类，生成并执行黑盒回归用例。',
     detail:
@@ -113,6 +120,13 @@ const CAP_DETAIL_MAP: Record<string, CapRichDetail> = {
       '对写接口并发注入重复请求或同资源竞争请求，验证幂等键拦截、数据库行锁/乐观锁版本控制与最终账务余额一致性，防止并发重入导致数据错乱。',
     checks: ['幂等键并发重复提交防护', '同资源并发写锁与超卖探测', '高并发终态数据一致性断言'],
     output: '输出并发请求状态码分布、竞态异常与防重加固建议。',
+  },
+  'cap-perf': {
+    brief: '异步并发压测目标接口，量化 QPS/RPS、P50/P95/P99 延迟与 SLA 门禁。',
+    detail:
+      '基于可控并发连接池对目标 API 施加负载，精确采样 Min/Avg/P50/P90/P95/P99/Max 响应延迟、实际吞吐量（RPS）及 5xx/超时错误率，按设定 SLA 阈值自动触发性能劣化阻断。',
+    checks: ['并发吞吐量（RPS / QPS）实测', 'P50 / P90 / P95 / P99 分位延迟统计', '错误率与响应时间 SLA 门禁拦截'],
+    output: '输出延迟分布指标表、状态码分布及慢接口瓶颈排查建议。',
   },
   'cap-regression': {
     brief: '在隔离 Git Worktree 中自动识别并执行项目存量测试套件回归。',

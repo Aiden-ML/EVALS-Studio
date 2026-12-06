@@ -4,6 +4,7 @@ import json
 from typing import Any
 
 from ..core.guardrails import safe_truncate
+from ..engines.perf_engine import run_http_perf_baseline
 from ..engines.suite_runner_engine import get_runner_binary, run_yaml_integration_suite
 from ..services.llm_service import chat_completion, extract_json_block
 from ..services.sandbox_service import is_docker_available
@@ -301,6 +302,134 @@ class ConcurrencyIdempotencyCapability(BaseCapability):
             status=status,  # type: ignore[arg-type]
             summary=str(parsed.get("summary") or f"并发与幂等性审查完成，识别 {len(findings)} 处竞态隐患。"),
             metrics={"concurrency_risks": len(findings)},
+            findings=findings,
+            logs=logs,
+        )
+
+
+class PerformanceBaselineCapability(BaseCapability):
+    meta = CapabilityMeta(
+        id="cap-perf",
+        name="接口延迟与负载基线",
+        category="集成与系统并发测试",
+        iconKind="bolt",
+        tag="性能压测",
+        dotColor="#F59E0B",
+        description="异步并发压测目标接口，量化 QPS/RPS、P50/P95/P99 延迟分布与 SLA 门禁达标情况。",
+        supportsCrossEval=False,
+        usesSandbox=True,
+    )
+
+    async def execute(self, ctx: EvalContext) -> CapabilityResult:
+        logs = ["Initializing async HTTP performance baseline probe"]
+        perf_cfg: dict[str, Any] = ctx.extra_params.get("perf") or {}
+        target_url = str(perf_cfg.get("url") or ctx.extra_params.get("target_url") or "").strip()
+
+        if not target_url:
+            return CapabilityResult(
+                capability_id=self.meta.id,
+                capability_name=self.meta.name,
+                status="WARN",
+                summary=(
+                    "未配置压测目标地址（extraParams.perf.url），跳过实时负载探测。"
+                    "请在运行配置中提供可访问的接口 URL 及 SLA 阈值（max_p95_ms / max_error_rate_pct）。"
+                ),
+                metrics={"total_requests": 0, "rps": 0.0, "p95_ms": 0.0, "error_rate_pct": 0.0},
+                logs=logs + ["Skipped: no extraParams.perf.url configured"],
+            )
+
+        method = str(perf_cfg.get("method") or "GET").upper()
+        concurrency = int(perf_cfg.get("concurrency") or 5)
+        total_requests = int(perf_cfg.get("total_requests") or 25)
+        max_p95_ms = float(perf_cfg.get("max_p95_ms") or 500.0)
+        max_error_rate_pct = float(perf_cfg.get("max_error_rate_pct") or 1.0)
+        min_rps = float(perf_cfg.get("min_rps") or 0.0)
+
+        logs.append(f"Benchmarking {method} {target_url} (concurrency={concurrency}, requests={total_requests})")
+        res = await run_http_perf_baseline(
+            url=target_url,
+            method=method,
+            headers=perf_cfg.get("headers"),
+            json_body=perf_cfg.get("json_body"),
+            concurrency=concurrency,
+            total_requests=total_requests,
+        )
+
+        findings: list[Finding] = []
+        if res["error_rate_pct"] > max_error_rate_pct:
+            findings.append(
+                Finding(
+                    id="perf-err-rate",
+                    capability_id=self.meta.id,
+                    severity="P0",
+                    file_path=target_url,
+                    title=f"接口错误率超标：{res['error_rate_pct']}% > SLA {max_error_rate_pct}%",
+                    description=f"总请求 {res['total_requests']} 次，失败 {res['failed']} 次，状态分布 {res['status_counts']}。",
+                    evidence="; ".join(res["sample_errors"]) or str(res["status_counts"]),
+                    suggestion="排查服务端 5xx 报错、连接池耗尽或下游超时瓶颈。",
+                    consensus="VERIFIED",
+                )
+            )
+
+        if res["p95_ms"] > max_p95_ms:
+            findings.append(
+                Finding(
+                    id="perf-p95-sla",
+                    capability_id=self.meta.id,
+                    severity="P0" if res["p95_ms"] > max_p95_ms * 2 else "P1",
+                    file_path=target_url,
+                    title=f"P95 延迟超标：{res['p95_ms']}ms > SLA {max_p95_ms}ms",
+                    description=(
+                        f"延迟分布：min={res['min_ms']}ms, avg={res['avg_ms']}ms, "
+                        f"P50={res['p50_ms']}ms, P90={res['p90_ms']}ms, P95={res['p95_ms']}ms, "
+                        f"P99={res['p99_ms']}ms, max={res['max_ms']}ms。"
+                    ),
+                    suggestion="检查慢 SQL、同步阻塞 I/O 或缺少缓存的热点路径。",
+                    consensus="VERIFIED",
+                )
+            )
+
+        if min_rps > 0 and res["rps"] < min_rps:
+            findings.append(
+                Finding(
+                    id="perf-rps-sla",
+                    capability_id=self.meta.id,
+                    severity="P1",
+                    file_path=target_url,
+                    title=f"吞吐量低于基线：{res['rps']} RPS < {min_rps} RPS",
+                    description=f"当前并发 {concurrency} 下实测吞吐为 {res['rps']} req/s。",
+                    suggestion="评估异步化改造、数据库连接池扩容或热点计算优化。",
+                    consensus="VERIFIED",
+                )
+            )
+
+        status = "BLOCK" if any(f.severity == "P0" for f in findings) else ("WARN" if findings else "PASS")
+        logs.append(
+            f"Completed {res['total_requests']} reqs in {res['wall_sec']}s: "
+            f"RPS={res['rps']}, P50={res['p50_ms']}ms, P95={res['p95_ms']}ms, P99={res['p99_ms']}ms, err={res['error_rate_pct']}%"
+        )
+        return CapabilityResult(
+            capability_id=self.meta.id,
+            capability_name=self.meta.name,
+            status=status,  # type: ignore[arg-type]
+            summary=(
+                f"性能基线完成（{method} {target_url}）：RPS {res['rps']}，"
+                f"P50 {res['p50_ms']}ms / P95 {res['p95_ms']}ms / P99 {res['p99_ms']}ms，"
+                f"错误率 {res['error_rate_pct']}%。"
+            ),
+            metrics={
+                "total_requests": res["total_requests"],
+                "concurrency": res["concurrency"],
+                "rps": res["rps"],
+                "min_ms": res["min_ms"],
+                "avg_ms": res["avg_ms"],
+                "p50_ms": res["p50_ms"],
+                "p90_ms": res["p90_ms"],
+                "p95_ms": res["p95_ms"],
+                "p99_ms": res["p99_ms"],
+                "max_ms": res["max_ms"],
+                "error_rate_pct": res["error_rate_pct"],
+            },
             findings=findings,
             logs=logs,
         )

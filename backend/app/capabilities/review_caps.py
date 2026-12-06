@@ -2,11 +2,12 @@
 
 import asyncio
 import json
-from pathlib import Path
 import re
+from pathlib import Path
 from typing import Any
 
 from ..core.guardrails import safe_truncate, scan_secret_leaks
+from ..engines.sca_engine import discover_project_dependencies, query_osv_vulnerabilities
 from ..engines.static_engine import run_ast_lint_scan, run_security_static_audit
 from ..services.llm_service import chat_completion, extract_json_block
 from .base import BaseCapability, CapabilityMeta, CapabilityResult, EvalContext, Finding, ModelEndpoint
@@ -447,6 +448,103 @@ class SecurityAuditCapability(BaseCapability):
             status=status,  # type: ignore[arg-type]
             summary=f"安全审计完成：静态安全扫描告警 {static_count} 处，累计检出安全与鉴权风险 {len(findings)} 项。",
             metrics={"static_security_alerts": static_count, "total_security_findings": len(findings)},
+            findings=findings,
+            logs=logs,
+        )
+
+
+class DependencyScaCapability(BaseCapability):
+    meta = CapabilityMeta(
+        id="cap-sca",
+        name="依赖包 CVE 供应链扫描",
+        category="代码审阅与静态安全",
+        iconKind="shield",
+        tag="供应链安全",
+        dotColor="#DC2626",
+        description="解析多语言依赖清单与锁文件，联动开源漏洞库排查已知 CVE/GHSA 与供应链风险。",
+        supportsCrossEval=False,
+        usesSandbox=False,
+    )
+
+    async def execute(self, ctx: EvalContext) -> CapabilityResult:
+        logs = ["Scanning repository dependency manifests and lockfiles (Python / npm / Go)"]
+        findings: list[Finding] = []
+
+        if ctx.repo_type != "Local Git" or not ctx.repo_address or not Path(ctx.repo_address).exists():
+            return CapabilityResult(
+                capability_id=self.meta.id,
+                capability_name=self.meta.name,
+                status="WARN",
+                summary="未绑定本地仓库目录，已跳过依赖清单与 CVE 供应链扫描。",
+                metrics={"manifests_count": 0, "dependencies_count": 0, "cve_count": 0},
+                logs=logs + ["Skipped: local repository path unavailable"],
+            )
+
+        scan = discover_project_dependencies(Path(ctx.repo_address))
+        manifests = scan["manifests"]
+        deps = scan["dependencies"]
+        hygiene = scan["hygiene"]
+        logs.append(f"Discovered {len(manifests)} manifest(s), {len(deps)} unique dependency records")
+
+        for idx, h in enumerate(hygiene[:15]):
+            findings.append(
+                Finding(
+                    id=f"sca-hygiene-{idx + 1}",
+                    capability_id=self.meta.id,
+                    severity=h["severity"],  # type: ignore[arg-type]
+                    file_path=h["location"],
+                    title=h["title"],
+                    description=h["detail"],
+                    suggestion="固定依赖版本并提交锁文件，使用 HTTPS 官方镜像源。",
+                    consensus="VERIFIED",
+                )
+            )
+
+        skip_online = bool((ctx.extra_params.get("sca") or {}).get("offline"))
+        cve_count = 0
+        online_mode = False
+        if not skip_online and deps:
+            osv = await query_osv_vulnerabilities(deps)
+            online_mode = bool(osv["online"])
+            if osv["error"]:
+                logs.append(osv["error"])
+            else:
+                logs.append(f"Queried OSV vulnerability DB for {osv['queried']} pinned packages")
+            for idx, v in enumerate(osv["vulnerabilities"][:20]):
+                cve_count += 1
+                findings.append(
+                    Finding(
+                        id=f"sca-cve-{idx + 1}",
+                        capability_id=self.meta.id,
+                        severity=v["severity"],  # type: ignore[arg-type]
+                        file_path=f"{v['source']} ({v['package']}@{v['version']})",
+                        title=f"[{v['cve']}] {v['package']}@{v['version']}",
+                        description=v["summary"],
+                        evidence=f"Ecosystem: {v['ecosystem']}, Advisory: {v['id']}",
+                        suggestion=f"请将 {v['package']} 升级至官方修复版本并重新锁定依赖。",
+                        consensus="VERIFIED",
+                    )
+                )
+
+        has_blocker = any(f.severity == "P0" for f in findings)
+        has_high_cve = cve_count > 0 and any(f.id.startswith("sca-cve-") and f.severity in {"P0", "P1"} for f in findings)
+        status = "BLOCK" if (has_blocker or has_high_cve) else ("WARN" if findings else "PASS")
+        mode_label = "在线 CVE 检索" if online_mode else "静态离线供应链检查"
+        return CapabilityResult(
+            capability_id=self.meta.id,
+            capability_name=self.meta.name,
+            status=status,  # type: ignore[arg-type]
+            summary=(
+                f"供应链安全扫描完成（{mode_label}）：解析 {len(manifests)} 份清单 / {len(deps)} 项依赖，"
+                f"检出已知 CVE {cve_count} 项，供应链卫生告警 {len(hygiene)} 项。"
+            ),
+            metrics={
+                "manifests_count": len(manifests),
+                "dependencies_count": len(deps),
+                "cve_count": cve_count,
+                "hygiene_alerts": len(hygiene),
+                "online_osv": online_mode,
+            },
             findings=findings,
             logs=logs,
         )

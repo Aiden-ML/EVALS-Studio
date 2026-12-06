@@ -1,26 +1,27 @@
-from datetime import datetime, timezone
 import hashlib
-from pathlib import Path
 import re
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
-from git import InvalidGitRepositoryError, NoSuchPathError, Repo as GitRepo
+
 import httpx
+from git import InvalidGitRepositoryError, NoSuchPathError
+from git import Repo as GitRepo
 
 from ..config import settings
-
 
 AVATAR_PALETTE = ["#FFCE5C", "#CCFBF1", "#E0E7FF", "#FCE7F3", "#DCFCE7", "#FDE68A"]
 
 
 def _avatar_bg_for(author: str) -> str:
-    idx = int(hashlib.md5(author.encode("utf-8")).hexdigest(), 16) % len(AVATAR_PALETTE)
+    idx = int(hashlib.sha256(author.encode("utf-8")).hexdigest(), 16) % len(AVATAR_PALETTE)
     return AVATAR_PALETTE[idx]
 
 
 def _human_time_ago(dt: datetime) -> str:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     diff = max(0, int((now - dt).total_seconds()))
     if diff < 60:
         return "刚刚"
@@ -93,7 +94,7 @@ def inspect_local_git(path_str: str, max_commits: int = 30) -> tuple[list[str], 
                     if short_sha in seen_shas:
                         continue
                     seen_shas.add(short_sha)
-                    dt = datetime.fromtimestamp(c.committed_date, tz=timezone.utc)
+                    dt = datetime.fromtimestamp(c.committed_date, tz=UTC)
                     author_name = c.author.name or "unknown"
                     first_line = (c.message or "").strip().splitlines()[0] if c.message else "(no message)"
                     commits.append(
@@ -181,7 +182,7 @@ async def inspect_github_remote(address: str, max_commits: int = 25) -> tuple[li
                     try:
                         dt = datetime.fromisoformat(date_str.replace("Z", "+00:00"))
                     except Exception:
-                        dt = datetime.now(timezone.utc)
+                        dt = datetime.now(UTC)
                     verified = bool((commit_obj.get("verification") or {}).get("verified"))
                     commits.append(
                         {

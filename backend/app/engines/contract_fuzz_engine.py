@@ -2,8 +2,8 @@
 
 import asyncio
 import json
-from pathlib import Path
 import sys
+from pathlib import Path
 from typing import Any
 
 
@@ -74,7 +74,7 @@ async def run_openapi_contract_fuzz(
             "stdout": stdout_txt[:6000],
             "stderr": stderr_txt[:2000],
         }
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return {
             "ok": False,
             "exit_code": -1,

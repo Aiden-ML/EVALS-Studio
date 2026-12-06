@@ -1,0 +1,87 @@
+name: EVALS-Studio CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+  workflow_dispatch:
+
+# Cancel stale runs when pushing rapid commits (solo-maintainer friendly)
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  frontend-check:
+    name: Frontend Typecheck & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npx tsc -b
+
+      - name: Production build
+        run: npm run build
+
+  backend-check:
+    name: Backend Lint, Security & Pytest
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      - name: Setup Python 3.12 & sync dependencies
+        run: uv sync --frozen --extra dev
+
+      - name: Static lint check (Ruff)
+        run: uv run ruff check app tests
+
+      - name: Static security scan (Bandit Medium/High)
+        run: uv run bandit -r app -ll -q
+
+      - name: Run full API & capability pytest suite
+        run: uv run pytest -v
+
+  hygiene-and-secret-gate:
+    name: Repository Hygiene & Secret Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify no forbidden local artifacts or secrets are tracked
+        run: |
+          set -euo pipefail
+          if git ls-files | grep -E '\.env$|\.db$|\.sqlite$|\.exe$|^backend/data/|^backend/bin/|^backend/workspaces/'; then
+            echo "ERROR: Forbidden local runtime file is tracked in git!"
+            exit 1
+          fi
+          if git grep -nE 'sk-[a-zA-Z0-9]{24,}|ghp_[a-zA-Z0-9]{20,}' -- ':!backend/tests/' ':!backend/uv.lock' ':!package-lock.json'; then
+            echo "ERROR: Potential hardcoded secret detected!"
+            exit 1
+          fi
+          echo "Hygiene and secret checks passed."

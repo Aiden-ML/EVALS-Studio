@@ -1,17 +1,18 @@
 """Isolated sandbox runtime and declarative HTTP/SQL integration runner for EVALS-Studio."""
 
 import asyncio
-from contextlib import asynccontextmanager
-from dataclasses import dataclass
-from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
 import tempfile
 import time
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
-from git import Repo as GitRepo
+
 import httpx
+from git import Repo as GitRepo
 
 
 @dataclass
@@ -130,7 +131,7 @@ async def run_in_sandbox(
                 duration_ms=elapsed,
                 mode="docker",
             )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             try:
                 subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, timeout=5)
             except Exception:

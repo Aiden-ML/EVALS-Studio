@@ -2,6 +2,7 @@
 
 from abc import ABC, abstractmethod
 from typing import Any, Literal
+
 from pydantic import BaseModel, Field
 
 

@@ -1,9 +1,9 @@
 """Category 4 capabilities: isolated regression test suite runner and PRD/AC requirement acceptance."""
 
 import json
-from pathlib import Path
 import shutil
 import sys
+from pathlib import Path
 
 from ..core.guardrails import safe_truncate
 from ..services.llm_service import chat_completion, extract_json_block

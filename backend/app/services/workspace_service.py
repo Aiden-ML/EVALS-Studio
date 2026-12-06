@@ -1,12 +1,12 @@
-from pathlib import Path
 import re
 import time
+from pathlib import Path
+
+import yaml
 from fastapi import UploadFile
 from pypdf import PdfReader
-import yaml
 
 from ..config import settings
-
 
 DEFAULT_SKILLS = [
     {"id": "security-audit", "name": "security-audit", "desc": "安全与并发裸奔检查", "path": None},

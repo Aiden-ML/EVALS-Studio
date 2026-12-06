@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from ..capabilities.registry import list_capabilities_meta
 from ..config import settings
 from ..database import get_db
 from ..models_db import (
@@ -13,7 +14,6 @@ from ..models_db import (
     ReportTemplateDB,
     TaskRecordDB,
 )
-from ..capabilities.registry import list_capabilities_meta
 from ..schemas import AtomicCapabilityOut, BootstrapOut, SkillItemOut
 from ..serializers import (
     build_archived_groups,

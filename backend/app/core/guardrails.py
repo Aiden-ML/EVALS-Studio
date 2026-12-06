@@ -1,12 +1,10 @@
 """Kernel-level enterprise guardrails: secret redaction, timeout circuit-breaking, and fault isolation."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
 import re
 import time
-from typing import Any, TypeVar
-
-T = TypeVar("T")
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 # Common credential patterns redacted before outbound LLM calls or report persistence.
 SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
@@ -36,7 +34,7 @@ def redact_secrets(text: str) -> str:
     return cleaned
 
 
-async def run_with_timeout(
+async def run_with_timeout[T](
     coro_factory: Callable[[], Awaitable[T]],
     timeout_sec: float = 120.0,
 ) -> tuple[T | None, str | None, int]:
@@ -49,7 +47,7 @@ async def run_with_timeout(
         result = await asyncio.wait_for(coro_factory(), timeout=timeout_sec)
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
         return result, None, elapsed_ms
-    except asyncio.TimeoutError:
+    except TimeoutError:
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
         return None, f"执行超时熔断（超过 {int(timeout_sec)}s 硬上限）", elapsed_ms
     except Exception as exc:

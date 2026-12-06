@@ -1,16 +1,19 @@
 """Jinja2-based customizable report template renderer with safe local file persistence."""
 
+import re
 from datetime import datetime
 from pathlib import Path
-import re
 from typing import Any
-from jinja2 import BaseLoader, Environment
+
+from jinja2 import BaseLoader, Environment, select_autoescape
 
 from ..config import settings
 from .guardrails import redact_secrets
 
-
-_JINJA_ENV = Environment(loader=BaseLoader(), autoescape=False)
+_JINJA_ENV = Environment(
+    loader=BaseLoader(),
+    autoescape=select_autoescape(enabled_extensions=("html", "xml"), default_for_string=False),
+)
 
 
 def _sanitize_filename(name: str) -> str:

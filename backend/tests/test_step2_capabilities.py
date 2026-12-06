@@ -1,39 +1,45 @@
-"""Comprehensive pytest suite for Step 2: 5 real industrial engines and 16 full-lifecycle capabilities."""
+"""Comprehensive pytest suite for Step 2: 7 real industrial engines and 18 full-lifecycle capabilities."""
 
 import asyncio
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from fastapi.testclient import TestClient
-import pytest
 
-from app.capabilities.base import EvalContext, ModelEndpoint
-from app.capabilities.registry import execute_capability
+import pytest
+from fastapi.testclient import TestClient
+
+from app.capabilities.base import ModelEndpoint
 from app.core.guardrails import redact_secrets, run_with_timeout, scan_secret_leaks
 from app.core.reporter import persist_report_file, render_report_markdown
 from app.engines.ai_metrics_engine import evaluate_agent_trajectories
 from app.engines.contract_fuzz_engine import discover_openapi_spec, validate_openapi_document
+from app.engines.perf_engine import run_http_perf_baseline
+from app.engines.sca_engine import discover_project_dependencies
 from app.engines.static_engine import run_ast_lint_scan, run_security_static_audit
 from app.engines.suite_runner_engine import get_runner_binary, run_yaml_integration_suite
 from app.services.llm_service import extract_json_block
 from app.services.sandbox_service import checkout_readonly_worktree, execute_declarative_suite
 
 
-def test_list_16_full_lifecycle_capabilities(client: TestClient):
+def test_list_18_full_lifecycle_capabilities(client: TestClient):
     res = client.get("/api/capabilities")
     assert res.status_code == 200
     caps = res.json()
-    assert len(caps) == 16
+    assert len(caps) == 18
     expected_ids = {
         "cap-dual",
         "cap-fact",
         "cap-lint",
         "cap-sec",
+        "cap-sca",
         "cap-eq",
         "cap-bound",
         "cap-contract",
         "cap-sql",
         "cap-scenario",
         "cap-concurrency",
+        "cap-perf",
         "cap-regression",
         "cap-acceptance",
         "cap-rag-ret",
@@ -47,7 +53,7 @@ def test_list_16_full_lifecycle_capabilities(client: TestClient):
 
     boot = client.get("/api/bootstrap")
     assert boot.status_code == 200
-    assert len(boot.json()["capabilities"]) == 16
+    assert len(boot.json()["capabilities"]) == 18
 
 
 @pytest.mark.asyncio
@@ -205,7 +211,7 @@ async def test_timeout_and_worktree_cleanup(sample_local_git_repo: Path):
     assert wt_path is not None and not wt_path.exists()
 
 
-def test_all_16_capabilities_callable_with_mocked_llm(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+def test_all_18_capabilities_callable_with_mocked_llm(client: TestClient, monkeypatch: pytest.MonkeyPatch):
     async def _fake_chat(**kwargs):
         user_content = kwargs["messages"][-1]["content"]
         if "Fact-Check Arbiter" in user_content:
@@ -257,3 +263,139 @@ def test_ai_judge_refuses_fail_open_and_report_fallback(client: TestClient, monk
     saved = persist_report_file("# ok", str(tmp_path / "r"), "demo", "abc1234", "run-9")
     assert saved.exists()
     assert extract_json_block('prefix ```json\n{"k": 1}\n```') == {"k": 1}
+
+
+def test_real_sca_engine_and_cap_sca_vulnerability_detection(
+    client: TestClient,
+    sample_local_git_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # Populate multi-ecosystem manifests (Python + npm + Go) with wildcard hygiene issue
+    (sample_local_git_repo / "requirements.txt").write_text(
+        "fastapi==0.100.0\nrequests\n",
+        encoding="utf-8",
+    )
+    (sample_local_git_repo / "package.json").write_text(
+        json.dumps({"name": "demo", "dependencies": {"lodash": "4.17.20", "bad-pkg": "*"}}),
+        encoding="utf-8",
+    )
+    (sample_local_git_repo / "go.mod").write_text(
+        "module example.com/demo\n\ngo 1.22\n\nrequire github.com/gin-gonic/gin v1.9.0\n",
+        encoding="utf-8",
+    )
+
+    discovered = discover_project_dependencies(sample_local_git_repo)
+    assert len(discovered["manifests"]) == 3
+    dep_names = {(d["ecosystem"], d["name"]) for d in discovered["dependencies"]}
+    assert ("PyPI", "fastapi") in dep_names
+    assert ("npm", "lodash") in dep_names
+    assert ("Go", "github.com/gin-gonic/gin") in dep_names
+    assert any("通配符" in h["title"] for h in discovered["hygiene"])
+
+    # Mock OSV batch query to keep CI 100% offline & deterministic while verifying CVE blocking
+    async def _fake_osv(deps, **_kwargs):
+        return {
+            "online": True,
+            "queried": len(deps),
+            "vulnerabilities": [
+                {
+                    "id": "GHSA-demo-0001",
+                    "cve": "CVE-2021-23337",
+                    "severity": "P0",
+                    "ecosystem": "npm",
+                    "package": "lodash",
+                    "version": "4.17.20",
+                    "source": "package.json",
+                    "summary": "Command injection vulnerability in lodash template.",
+                }
+            ],
+            "error": None,
+        }
+
+    monkeypatch.setattr("app.capabilities.review_caps.query_osv_vulnerabilities", _fake_osv)
+    created = client.post(
+        "/api/repos",
+        json={"name": "sca-demo", "type": "Local Git", "address": str(sample_local_git_repo)},
+    )
+    repo_id = created.json()["repo"]["id"]
+
+    res = client.post("/api/capabilities/cap-sca/run", json={"repoId": repo_id})
+    assert res.status_code == 200
+    body = res.json()["result"]
+    assert body["status"] == "BLOCK"
+    assert body["metrics"]["cve_count"] == 1
+    assert any("CVE-2021-23337" in f["title"] for f in body["findings"])
+
+
+@pytest.mark.asyncio
+async def test_real_perf_engine_and_cap_perf_sla_enforcement(client: TestClient):
+    class _FastHandler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            if self.path == "/fail":
+                self.send_response(500)
+                self.end_headers()
+                self.wfile.write(b"err")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"ok":true}')
+
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _FastHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # 1. Direct async perf engine check
+        raw = await run_http_perf_baseline(
+            url=f"http://127.0.0.1:{port}/health",
+            concurrency=4,
+            total_requests=16,
+        )
+        assert raw["total_requests"] == 16
+        assert raw["succeeded"] == 16
+        assert raw["error_rate_pct"] == 0.0
+        assert raw["rps"] > 0
+        assert raw["p95_ms"] >= raw["p50_ms"]
+
+        # 2. Capability PASS under normal SLA
+        pass_res = client.post(
+            "/api/capabilities/cap-perf/run",
+            json={
+                "extraParams": {
+                    "perf": {
+                        "url": f"http://127.0.0.1:{port}/health",
+                        "concurrency": 4,
+                        "total_requests": 12,
+                        "max_p95_ms": 2000,
+                        "max_error_rate_pct": 1.0,
+                    }
+                }
+            },
+        )
+        assert pass_res.status_code == 200
+        assert pass_res.json()["result"]["status"] == "PASS"
+
+        # 3. Capability BLOCK when 500 error rate exceeds SLA
+        block_res = client.post(
+            "/api/capabilities/cap-perf/run",
+            json={
+                "extraParams": {
+                    "perf": {
+                        "url": f"http://127.0.0.1:{port}/fail",
+                        "concurrency": 2,
+                        "total_requests": 6,
+                        "max_error_rate_pct": 0.0,
+                    }
+                }
+            },
+        )
+        assert block_res.status_code == 200
+        assert block_res.json()["result"]["status"] == "BLOCK"
+        assert block_res.json()["result"]["metrics"]["error_rate_pct"] == 100.0
+    finally:
+        server.shutdown()
+        server.server_close()
