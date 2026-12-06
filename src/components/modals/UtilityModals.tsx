@@ -20,9 +20,7 @@ import {
 } from '../ui/MemphisPrimitives';
 
 /**
- * 弹窗 05-A: 归档管理
- * - 独立搜索（严格不与活跃搜索互通！）
- * - 项目卡片头 + 左侧竖向虚线展开无边框对话行（拒绝沉重卡中卡！）
+ * Archive Manager Modal (independent search scope from active workspace).
  */
 export const ArchiveModal: React.FC<{ onToast: (msg: string) => void }> = ({ onToast }) => {
   const activeModal = useEvalsStore((s) => s.activeModal);
@@ -59,9 +57,6 @@ export const ArchiveModal: React.FC<{ onToast: (msg: string) => void }> = ({ onT
         <div className="flex items-center gap-2.5">
           <ArchiveBoxIcon size={18} />
           <span className="text-base font-black text-ink">归档管理</span>
-          <span className="px-2.5 py-0.5 rounded-full bg-subtle border border-borderLight text-[10.5px] font-bold text-muted">
-            独立归档空间 · 不与全局活跃搜索互通
-          </span>
         </div>
         <ModalCloseButton onClick={closeModal} />
       </div>

@@ -1,9 +1,10 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from ..capabilities.registry import list_capabilities_meta
 from ..config import settings
+from ..core.guardrails import validate_report_dir
 from ..database import get_db
 from ..models_db import (
     AppSettingDB,
@@ -79,10 +80,14 @@ def get_bootstrap(db: Session = Depends(get_db)):
 
 @router.patch("/settings")
 def patch_settings(body: SettingsPatchIn, db: Session = Depends(get_db)):
+    try:
+        safe_dir = validate_report_dir(body.defaultReportDir)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     row = db.get(AppSettingDB, "default_report_dir")
     if row:
-        row.value = body.defaultReportDir
+        row.value = safe_dir
     else:
-        db.add(AppSettingDB(key="default_report_dir", value=body.defaultReportDir))
+        db.add(AppSettingDB(key="default_report_dir", value=safe_dir))
     db.commit()
-    return {"defaultReportDir": body.defaultReportDir}
+    return {"defaultReportDir": safe_dir}

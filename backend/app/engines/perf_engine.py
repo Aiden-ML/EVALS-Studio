@@ -7,6 +7,8 @@ from typing import Any
 
 import httpx
 
+from ..core.guardrails import validate_outbound_url
+
 
 def _percentile(sorted_vals: list[float], pct: float) -> float:
     """Compute nearest-rank percentile on a sorted list of latency samples (ms)."""
@@ -32,6 +34,7 @@ async def run_http_perf_baseline(
     Execute a bounded concurrent HTTP load baseline against a target endpoint and compute
     exact RPS, status distribution, error rate, and min/avg/P50/P90/P95/P99/max latency metrics.
     """
+    url = validate_outbound_url(url)
     safe_concurrency = max(1, min(concurrency, 50))
     safe_total = max(1, min(total_requests, 500))
     sem = asyncio.Semaphore(safe_concurrency)

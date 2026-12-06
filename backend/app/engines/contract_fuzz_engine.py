@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from ..core.guardrails import validate_outbound_url
+
 
 def _venv_bin(name: str) -> str:
     scripts_dir = Path(sys.executable).resolve().parent
@@ -57,7 +59,7 @@ async def run_openapi_contract_fuzz(
         "not_a_server_error,status_code_conformance,content_type_conformance",
     ]
     if base_url:
-        cmd.extend(["--url", base_url])
+        cmd.extend(["--url", validate_outbound_url(base_url)])
 
     try:
         proc = await asyncio.create_subprocess_exec(
