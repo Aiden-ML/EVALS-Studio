@@ -1,5 +1,6 @@
 import json
 import time
+
 from sqlalchemy.orm import Session
 
 from .config import PROJECT_ROOT, settings
@@ -14,7 +15,6 @@ from .models_db import (
 from .services.git_service import inspect_local_git
 from .services.llm_service import fetch_remote_models, normalize_base_url
 from .services.workspace_service import ensure_repo_workspace
-
 
 INITIAL_REPORT_MD = """# 企业 PR 缺陷诊断单
 

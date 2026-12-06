@@ -1,9 +1,9 @@
 from collections.abc import Generator
+
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from .config import settings
-
 
 DATABASE_URL = f"sqlite:///{settings.db_path.as_posix()}"
 

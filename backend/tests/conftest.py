@@ -2,9 +2,10 @@
 
 from collections.abc import Generator
 from pathlib import Path
+
+import pytest
 from fastapi.testclient import TestClient
 from git import Repo as GitRepo
-import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -25,6 +26,7 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[d
     monkeypatch.setattr(settings, "workspaces_dir", ws_dir)
     monkeypatch.setattr(settings, "default_report_dir", ws_dir / "reports")
     monkeypatch.setattr(settings, "skills_dir", skills_dir)
+    monkeypatch.setattr(settings, "deepseek_api_key", "")
 
     test_engine = create_engine(
         f"sqlite:///{db_file.as_posix()}",

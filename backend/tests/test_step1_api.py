@@ -1,8 +1,9 @@
 """Comprehensive API and service tests for Step 1 foundation."""
 
 from pathlib import Path
-from fastapi.testclient import TestClient
+
 import pytest
+from fastapi.testclient import TestClient
 
 from app.config import settings
 from app.services import llm_service

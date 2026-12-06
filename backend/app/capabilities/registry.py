@@ -1,4 +1,4 @@
-"""Central plugin registry for all 16 EVALS-Studio full-lifecycle atomic evaluation capabilities."""
+"""Central plugin registry for all 18 EVALS-Studio full-lifecycle atomic evaluation capabilities."""
 
 from ..core.guardrails import run_with_timeout
 from .acceptance_caps import RegressionSuiteCapability, RequirementAcceptanceCapability
@@ -18,29 +18,32 @@ from .integration_caps import (
     BusinessScenarioCapability,
     ConcurrencyIdempotencyCapability,
     HttpSqlIntegrationCapability,
+    PerformanceBaselineCapability,
 )
 from .review_caps import (
     CodeHygieneCapability,
+    DependencyScaCapability,
     DualModelReviewCapability,
     FactCheckCapability,
     SecurityAuditCapability,
 )
 
-
 _REGISTERED_CAPABILITIES: list[BaseCapability] = [
-    # 1. 代码审阅与静态安全 (4)
+    # 1. 代码审阅与静态安全 (5)
     DualModelReviewCapability(),
     FactCheckCapability(),
     CodeHygieneCapability(),
     SecurityAuditCapability(),
+    DependencyScaCapability(),
     # 2. 黑盒与接口契约测试 (3)
     EquivalencePartitionCapability(),
     BoundaryValueCapability(),
     ContractImpactCapability(),
-    # 3. 集成与系统并发测试 (3)
+    # 3. 集成与系统并发测试 (4)
     HttpSqlIntegrationCapability(),
     BusinessScenarioCapability(),
     ConcurrencyIdempotencyCapability(),
+    PerformanceBaselineCapability(),
     # 4. 回归执行与需求验收 (2)
     RegressionSuiteCapability(),
     RequirementAcceptanceCapability(),
