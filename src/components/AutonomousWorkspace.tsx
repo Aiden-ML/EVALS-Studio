@@ -26,6 +26,7 @@ import {
   MemphisButton,
   MemphisModal,
   PushCollapse,
+  SegmentedTabs,
   SPRING_MODAL,
   SPRING_PUSH,
 } from './ui/MemphisPrimitives';
@@ -171,7 +172,7 @@ export const AutonomousWorkspace: React.FC<{ onToast: (msg: string) => void }> =
       inheritChatModel: true,
       primaryModel: autoRunConfig.primaryModel,
       candidateModels: [...autoRunConfig.candidateModels],
-      evalMode: '交叉评测',
+      evalMode: autoRunConfig.evalMode,
       layers: nonEmptyLayers.map((l) => [...l]),
       boundReportTemplateId: autoRunConfig.boundReportId,
     });
@@ -189,7 +190,7 @@ export const AutonomousWorkspace: React.FC<{ onToast: (msg: string) => void }> =
         commitSha: autoRunConfig.commitSha || selectedRepo?.commits?.[0]?.sha || '',
         primaryModel: autoRunConfig.primaryModel,
         candidateModels: autoRunConfig.candidateModels,
-        evalMode: '交叉评测',
+        evalMode: autoRunConfig.evalMode,
         reportTemplateId: autoRunConfig.boundReportId || 'rtpl-1',
         persistReport: true,
       });
@@ -558,6 +559,23 @@ export const AutonomousWorkspace: React.FC<{ onToast: (msg: string) => void }> =
                         ))}
                     </div>
                   </PushCollapse>
+                </div>
+
+                {/* Eval Collaboration Mode */}
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-muted">评测协同方式</label>
+                  <SegmentedTabs
+                    id="auto-eval-mode"
+                    size="sm"
+                    activeColor="teal"
+                    className="w-full justify-between"
+                    value={autoRunConfig.evalMode}
+                    onChange={(m) => updateAutoRunConfig({ evalMode: m })}
+                    options={[
+                      { value: '同步评测', label: '同步评测' },
+                      { value: '交叉评测', label: '交叉评测' },
+                    ]}
+                  />
                 </div>
 
                 {/* Repo & Branch */}

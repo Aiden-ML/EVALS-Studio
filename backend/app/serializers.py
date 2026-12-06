@@ -1,4 +1,5 @@
 import json
+import time
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -98,6 +99,19 @@ def model_to_out(row: ModelConfigDB) -> ModelConfigOut:
     )
 
 
+def _relative_time_label(created_at_ms: int, fallback: str) -> str:
+    if not created_at_ms:
+        return fallback or "刚刚"
+    diff_sec = max(0, int((time.time() * 1000 - created_at_ms) / 1000))
+    if diff_sec < 60:
+        return "刚刚"
+    if diff_sec < 3600:
+        return f"{diff_sec // 60} 分钟前"
+    if diff_sec < 86400:
+        return f"{diff_sec // 3600} 小时前"
+    return f"{diff_sec // 86400} 天前"
+
+
 def task_to_out(row: TaskRecordDB) -> TaskRecordOut:
     layers = _loads(row.layers_json, [])
     checkpoint = _loads(row.checkpoint_json, {})
@@ -119,7 +133,7 @@ def task_to_out(row: TaskRecordDB) -> TaskRecordOut:
         status=row.status,  # type: ignore[arg-type]
         progressPct=int(row.progress_pct),
         createdAt=int(row.created_at),
-        timeLabel=row.time_label,
+        timeLabel=_relative_time_label(int(row.created_at), row.time_label),
         modelsLabel=row.models_label,
         savePath=row.save_path,
         cardStates=_loads(row.card_states_json, []),

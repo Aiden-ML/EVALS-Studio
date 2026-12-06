@@ -263,9 +263,18 @@ def create_orchestrated_task_record(
     extra_params: dict[str, Any] | None = None,
 ) -> TaskRecordDB:
     """Create and persist the initial TaskRecordDB row before launching async execution."""
-    clean_layers = [[cid for cid in layer if cid] for layer in layers if layer]
+    clean_layers = [[cid.strip() for cid in layer if cid and cid.strip()] for layer in layers if layer]
+    clean_layers = [layer for layer in clean_layers if layer]
     if not clean_layers:
         raise ValueError("编排画布至少需要包含 1 个非空阶段")
+    if len(clean_layers) > 12:
+        raise ValueError("编排阶段数不能超过 12 层")
+    total_caps = sum(len(layer) for layer in clean_layers)
+    if total_caps > 36:
+        raise ValueError("单次编排的原子能力总数不能超过 36 项")
+    unknown_caps = [cid for layer in clean_layers for cid in layer if get_capability(cid) is None]
+    if unknown_caps:
+        raise ValueError(f"包含未注册的原子能力 ID：{', '.join(sorted(set(unknown_caps)))}")
 
     repo = db.get(RepoDB, repo_id) if repo_id else db.query(RepoDB).filter(RepoDB.archived == False).first()  # noqa: E712
     resolved_repo_id = repo.id if repo else (repo_id or "adhoc")
@@ -782,6 +791,33 @@ async def run_orchestrated_task(
         },
     )
     return final_out
+
+
+def recover_orphaned_running_tasks(db: Session) -> int:
+    """
+    On server startup, transition any SQLite tasks still marked '运行中' (whose in-memory coroutine
+    no longer exists after a restart) to '异常' so they never stay stuck and can be resumed.
+    """
+    orphans = db.query(TaskRecordDB).filter(TaskRecordDB.status == "运行中").all()
+    recovered = 0
+    for row in orphans:
+        if task_bus.is_running(row.id):
+            continue
+        logs = json.loads(row.logs_json or "[]")
+        logs.append(
+            {
+                "ts": _now_ts(),
+                "level": "WARN",
+                "stage": "System",
+                "text": "检测到服务重启导致任务中断，已完成阶段的断点已保留，可点击「断点续跑」恢复执行。",
+            }
+        )
+        row.status = "异常"
+        row.logs_json = json.dumps(logs, ensure_ascii=False)
+        recovered += 1
+    if recovered:
+        db.commit()
+    return recovered
 
 
 def launch_background_task(
