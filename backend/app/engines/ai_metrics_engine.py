@@ -90,6 +90,8 @@ async def evaluate_rag_samples(
     reasons: list[str] = []
     errors: list[str] = []
 
+    evaluated_samples = 0
+    failed_samples = 0
     for sample in samples:
         q = str(sample.get("question") or sample.get("input") or "")
         actual = str(sample.get("actual_output") or "")
@@ -114,23 +116,41 @@ async def evaluate_rag_samples(
                 FaithfulnessMetric(threshold=threshold, model=judge, include_reason=True, async_mode=True),
             ]
 
+        sample_failed = False
+        sample_scored = False
         for metric in metrics:
             try:
                 await metric.a_measure(tc)
                 if metric.score is not None:
                     scores.append(float(metric.score))
+                    sample_scored = True
                 if metric.reason:
                     reasons.append(f"[{metric.__class__.__name__}] {metric.reason}")
             except Exception as exc:
+                sample_failed = True
                 errors.append(f"{metric.__class__.__name__}: {exc}")
+        if sample_failed:
+            failed_samples += 1
+        elif sample_scored:
+            evaluated_samples += 1
 
     if not scores:
-        return {"ok": False, "score": None, "reasons": reasons, "errors": errors}
+        return {
+            "ok": False,
+            "score": None,
+            "sample_count": len(samples),
+            "evaluated_count": 0,
+            "failed_count": failed_samples,
+            "reasons": reasons,
+            "errors": errors,
+        }
 
     return {
         "ok": True,
         "score": round(sum(scores) / len(scores), 3),
         "sample_count": len(samples),
+        "evaluated_count": evaluated_samples,
+        "failed_count": failed_samples,
         "reasons": reasons,
         "errors": errors,
     }
@@ -172,6 +192,8 @@ async def evaluate_agent_trajectories(
             input_parameters=raw_args if isinstance(raw_args, dict) else None,
         )
 
+    evaluated_count = 0
+    failed_count = 0
     for tr in trajectories:
         called = [_extract_called_tool(t) for t in (tr.get("tools_called") or []) if isinstance(t, dict)]
         expected = [_extract_expected_tool(t) for t in (tr.get("expected_tools") or []) if isinstance(t, dict)]
@@ -209,18 +231,30 @@ async def evaluate_agent_trajectories(
                         raw_score = min(raw_score, round(f1, 3))
                         reasons.append(f"Detected unexpected/unauthorized extra tool call(s): {sorted(extra_tools)}")
                 scores.append(raw_score)
+                evaluated_count += 1
             if metric.reason:
                 reasons.append(str(metric.reason))
         except Exception as exc:
+            failed_count += 1
             errors.append(str(exc))
 
     if not scores:
-        return {"ok": False, "score": None, "reasons": reasons, "errors": errors}
+        return {
+            "ok": False,
+            "score": None,
+            "sample_count": len(trajectories),
+            "evaluated_count": 0,
+            "failed_count": failed_count,
+            "reasons": reasons,
+            "errors": errors,
+        }
 
     return {
         "ok": True,
         "score": round(sum(scores) / len(scores), 3),
         "sample_count": len(trajectories),
+        "evaluated_count": evaluated_count,
+        "failed_count": failed_count,
         "reasons": reasons,
         "errors": errors,
     }

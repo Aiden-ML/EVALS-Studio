@@ -25,7 +25,7 @@ from ..engines.agent_loop_engine import (
     execute_pipeline_with_live_bridge,
     run_autonomous_agent_loop,
 )
-from ..models_db import ConversationDB, ModelConfigDB, RepoDB
+from ..models_db import AttachmentDB, ConversationDB, ModelConfigDB, RepoDB
 from ..services.llm_service import chat_completion
 
 router = APIRouter(prefix="/api/agent", tags=["agent"])
@@ -76,7 +76,12 @@ def _resolve_models(db: Session, requested_primary: str | None, candidate_names:
 
     primary: ModelEndpoint | None = None
     if requested_primary:
-        found = db.query(ModelConfigDB).filter(ModelConfigDB.name == requested_primary).first()
+        found = (
+            db.query(ModelConfigDB)
+            .filter(ModelConfigDB.name == requested_primary, ModelConfigDB.enabled == True)  # noqa: E712
+            .order_by(ModelConfigDB.created_at.asc())
+            .first()
+        )
         if found:
             primary = _to_ep(found)
     if primary is None and enabled:
@@ -91,7 +96,12 @@ def _resolve_models(db: Session, requested_primary: str | None, candidate_names:
 
     cands: list[ModelEndpoint] = []
     for cname in candidate_names or []:
-        row = db.query(ModelConfigDB).filter(ModelConfigDB.name == cname).first()
+        row = (
+            db.query(ModelConfigDB)
+            .filter(ModelConfigDB.name == cname, ModelConfigDB.enabled == True)  # noqa: E712
+            .order_by(ModelConfigDB.created_at.asc())
+            .first()
+        )
         if row:
             cands.append(_to_ep(row))
     if not cands:
@@ -124,7 +134,7 @@ def _build_report_card(task_out: dict[str, Any] | None) -> dict[str, Any] | None
     elif status == "异常":
         verdict = "BLOCK 拦截"
     elif "**WARN**" in report_md:
-        verdict = "WARN 告警"
+        verdict = "WARN 关注"
     else:
         verdict = "PASS 通过"
 
@@ -181,6 +191,21 @@ async def stream_agent_chat(body: AgentChatIn, db: Session = Depends(get_db)):
     repo_type = repo.type if repo else "Local Git"
     repo_address = repo.address if repo else ""
     branch = body.branch or (json.loads(repo.branches_json)[0] if repo and repo.branches_json else "main")
+
+    # Enforce strict repository ownership for attachments so cross-repo attachments are never silently dropped
+    effective_repo_id = repo.id if repo else resolved_repo_id
+    if body.attachmentIds and effective_repo_id:
+        foreign = (
+            db.query(AttachmentDB)
+            .filter(AttachmentDB.id.in_(body.attachmentIds), AttachmentDB.repo_id != effective_repo_id)
+            .all()
+        )
+        if foreign:
+            names = ", ".join(a.name for a in foreign[:3])
+            raise HTTPException(
+                status_code=400,
+                detail=f"附件不属于当前仓库，无法跨仓库使用：{names}",
+            )
 
     # 1. L1 Deterministic Hard Router (0ms, zero LLM hallucination)
     intent = parse_agent_request(

@@ -54,7 +54,13 @@ export interface ChatMessage {
   reportCard?: {
     title: string;
     summary: string;
-    verdict: 'BLOCK 拦截' | 'PASS 通过' | 'WARN 关注';
+    verdict:
+      | 'BLOCK 拦截'
+      | 'PASS 通过'
+      | 'WARN 关注'
+      | 'WARN 告警'
+      | 'SKIPPED 未执行'
+      | 'CANCELLED 已中止';
     taskId?: string;
   };
 }
@@ -433,7 +439,9 @@ export const useEvalsStore = create<EvalsState>((set, get) => ({
             candidateModels: secondModel !== firstModel ? [secondModel] : [firstModel],
             repoId: firstRepo?.id || s.autoRunConfig.repoId,
             branch: firstRepo?.branches?.[0] || 'main',
-            commitSha: firstRepo?.commits?.[0]?.sha || '',
+            commitSha:
+              firstRepo?.commits?.find((c) => c.branch === (firstRepo?.branches?.[0] || 'main'))
+                ?.sha || '',
             boundReportId: data.reportTemplates[0]?.id || s.autoRunConfig.boundReportId,
           },
         };

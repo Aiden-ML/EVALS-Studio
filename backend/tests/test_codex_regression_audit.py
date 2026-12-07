@@ -201,8 +201,10 @@ def test_bug4_and_bug5_agent_tool_arg_mismatch_and_permutation_invariance(client
     assert r_bf["status"] == "BLOCK"
     assert r_gf["metrics"]["tool_accuracy"] == 0.5
     assert r_bf["metrics"]["tool_accuracy"] == 0.5
-    assert "20 条" in r_gf["summary"]
-    assert "20 条" in r_bf["summary"]
+    assert r_gf["metrics"]["sample_count"] == 20
+    assert r_bf["metrics"]["sample_count"] == 20
+    assert "20" in r_gf["summary"]
+    assert "20" in r_bf["summary"]
 
 
 @pytest.mark.asyncio

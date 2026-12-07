@@ -32,7 +32,14 @@ class EvalStageGroup(BaseModel):
 class ReportCard(BaseModel):
     title: str
     summary: str
-    verdict: Literal["BLOCK 拦截", "PASS 通过", "WARN 关注"]
+    verdict: Literal[
+        "BLOCK 拦截",
+        "PASS 通过",
+        "WARN 关注",
+        "WARN 告警",
+        "SKIPPED 未执行",
+        "CANCELLED 已中止",
+    ]
     taskId: str | None = None
 
 

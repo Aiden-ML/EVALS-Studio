@@ -107,7 +107,7 @@ export const AgentWorkspace: React.FC<{ onToast: (msg: string) => void }> = ({ o
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const [inputValue, setInputValue] = useState('');
-  const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
+  const [attachmentsByRepo, setAttachmentsByRepo] = useState<Record<string, AttachmentItem[]>>({});
   const [slashOpen, setSlashOpen] = useState(false);
   const [slashTab, setSlashTab] = useState<'skill' | 'tpl'>('skill');
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
@@ -137,6 +137,15 @@ export const AgentWorkspace: React.FC<{ onToast: (msg: string) => void }> = ({ o
 
   const activeConv = conversations.find((c) => c.id === activeConversationId) || conversations[0];
   const activeRepo = repos.find((r) => r.id === activeConv?.repoId) || repos[0];
+  const activeRepoKey = activeRepo?.id || repos[0]?.id || 'default';
+  const attachments = attachmentsByRepo[activeRepoKey] || [];
+  const setAttachments = (updater: AttachmentItem[] | ((prev: AttachmentItem[]) => AttachmentItem[])) => {
+    setAttachmentsByRepo((map) => {
+      const prev = map[activeRepoKey] || [];
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      return { ...map, [activeRepoKey]: next };
+    });
+  };
   const isCurrentConvStreaming = Boolean(activeConv?.messages.some((m) => m.isStreaming));
   const convRuntime = activeConv ? agentRunsByConv[activeConv.id] : undefined;
   const currentConvRunId =
@@ -225,7 +234,10 @@ export const AgentWorkspace: React.FC<{ onToast: (msg: string) => void }> = ({ o
       }
     }
     if (uploaded.length > 0) {
-      setAttachments((prev) => [...prev, ...uploaded]);
+      setAttachmentsByRepo((map) => ({
+        ...map,
+        [repoId]: [...(map[repoId] || []), ...uploaded],
+      }));
       onToast(`已上传并解析 ${uploaded.length} 个评测上下文文件`);
     }
     if (failedNames.length > 0) {

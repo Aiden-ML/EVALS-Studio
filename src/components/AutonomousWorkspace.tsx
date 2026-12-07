@@ -586,10 +586,12 @@ export const AutonomousWorkspace: React.FC<{ onToast: (msg: string) => void }> =
                       value={autoRunConfig.repoId}
                       onChange={(e) => {
                         const r = repos.find((x) => x.id === e.target.value);
+                        const nextBranch = r?.branches[0] || 'main';
+                        const branchCommit = r?.commits.find((c) => c.branch === nextBranch);
                         updateAutoRunConfig({
                           repoId: e.target.value,
-                          branch: r?.branches[0] || 'main',
-                          commitSha: r?.commits[0]?.sha || '',
+                          branch: nextBranch,
+                          commitSha: branchCommit?.sha || '',
                         });
                       }}
                       className="w-full h-8.5 px-2 rounded-[8px] bg-white border border-slate-300 text-xs font-bold text-ink outline-none cursor-pointer"
@@ -606,7 +608,14 @@ export const AutonomousWorkspace: React.FC<{ onToast: (msg: string) => void }> =
                     <label className="text-[11px] font-bold text-muted">分支</label>
                     <select
                       value={autoRunConfig.branch}
-                      onChange={(e) => updateAutoRunConfig({ branch: e.target.value })}
+                      onChange={(e) => {
+                        const nextBranch = e.target.value;
+                        const branchCommit = selectedRepo?.commits.find((c) => c.branch === nextBranch);
+                        updateAutoRunConfig({
+                          branch: nextBranch,
+                          commitSha: branchCommit?.sha || '',
+                        });
+                      }}
                       className="w-full h-8.5 px-2 rounded-[8px] bg-subtle border border-slate-300 font-mono text-[11px] font-bold text-ink outline-none cursor-pointer"
                     >
                       {(selectedRepo?.branches || ['main']).map((b) => (

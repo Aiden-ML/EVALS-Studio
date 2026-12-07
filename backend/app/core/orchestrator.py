@@ -110,7 +110,12 @@ def _format_duration(ms: int) -> str:
 
 def _resolve_model(db: Session, model_name: str | None) -> ModelEndpoint:
     if model_name:
-        row = db.query(ModelConfigDB).filter(ModelConfigDB.name == model_name).first()
+        row = (
+            db.query(ModelConfigDB)
+            .filter(ModelConfigDB.name == model_name, ModelConfigDB.enabled == True)  # noqa: E712
+            .order_by(ModelConfigDB.created_at.asc())
+            .first()
+        )
         if row:
             return ModelEndpoint(
                 name=row.name,
@@ -246,11 +251,12 @@ def _aggregate_report_sections(results: list[CapabilityResult]) -> tuple[str, st
         findings_md = "未检出需拦截的高危缺陷，各项核验指标正常。"
 
     sandbox_md = "\n".join(summary_lines) if summary_lines else "无执行阶段记录。"
+    has_skipped = any(r.status == "SKIPPED" for r in results)
     if not results or non_skipped_count == 0:
         overall_gate = "SKIPPED"
     elif has_block_or_error:
         overall_gate = "BLOCK"
-    elif has_warn:
+    elif has_warn or has_skipped:
         overall_gate = "WARN"
     else:
         overall_gate = "PASS"
@@ -294,14 +300,30 @@ def create_orchestrated_task_record(
     resolved_repo_name = repo.name if repo else "临时评测上下文"
     resolved_branch = branch or (json.loads(repo.branches_json)[0] if repo and repo.branches_json else "main")
 
-    resolved_sha = commit_sha
-    if not resolved_sha and repo and repo.commits_json:
-        try:
-            commits = json.loads(repo.commits_json)
-            if commits:
-                resolved_sha = commits[0].get("sha", "")
-        except Exception:
-            resolved_sha = ""
+    resolved_sha = (commit_sha or "").strip()
+    if not resolved_sha and repo:
+        # 1. Prefer resolving the real tip commit of the requested branch directly from Local Git
+        if repo.type == "Local Git" and repo.address and Path(repo.address).exists() and resolved_branch:
+            try:
+                from git import Repo as GitRepo
+
+                g_repo = GitRepo(repo.address, search_parent_directories=False)
+                try:
+                    resolved_sha = g_repo.commit(resolved_branch).hexsha[:7]
+                finally:
+                    g_repo.close()
+            except Exception:
+                resolved_sha = ""
+        # 2. Fallback to cached commits filtered by requested branch
+        if not resolved_sha and repo.commits_json:
+            try:
+                commits = json.loads(repo.commits_json)
+                branch_matched = [c for c in commits if c.get("branch") == resolved_branch]
+                chosen = branch_matched[0] if branch_matched else (commits[0] if commits else None)
+                if chosen:
+                    resolved_sha = str(chosen.get("sha", ""))
+            except Exception:
+                resolved_sha = ""
 
     primary_ep = _resolve_model(db, primary_model)
     cand_names = [m for m in (candidate_models or []) if m]
@@ -563,7 +585,21 @@ async def run_orchestrated_task(
     finally:
         db.close()
 
-    if resume_from > 0:
+    report_only_resume = bool(checkpoint.get("report_pending")) and (
+        bool(checkpoint.get("fail_fast_triggered")) or resume_from >= len(layers)
+    )
+    if report_only_resume:
+        logs.append(
+            {
+                "ts": _now_ts(),
+                "level": "INFO",
+                "stage": "System",
+                "text": "从报告落盘失败断点恢复：保留已完成阶段与熔断结果，直接重试报告写入。",
+            }
+        )
+        _persist_and_broadcast(session_factory, task_id, stages=stages, logs=logs, checkpoint=checkpoint, status="运行中")
+    elif resume_from > 0:
+        checkpoint.pop("fail_fast_triggered", None)
         logs.append(
             {
                 "ts": _now_ts(),
@@ -574,11 +610,12 @@ async def run_orchestrated_task(
         )
         _persist_and_broadcast(session_factory, task_id, stages=stages, logs=logs, checkpoint=checkpoint, status="运行中")
 
-    fail_fast_triggered = False
+    fail_fast_triggered = bool(checkpoint.get("fail_fast_triggered", False)) if report_only_resume else False
     cancelled = False
 
     try:
-        for layer_idx in range(resume_from, len(layers)):
+        layer_range = range(0, 0) if report_only_resume else range(resume_from, len(layers))
+        for layer_idx in layer_range:
             if task_bus.is_cancelled(task_id):
                 cancelled = True
                 break
@@ -709,6 +746,7 @@ async def run_orchestrated_task(
             # Fail-Fast Circuit Breaker: skip remaining stages when a blocker is detected
             if fail_fast and layer_failed and layer_idx < len(layers) - 1:
                 fail_fast_triggered = True
+                checkpoint["fail_fast_triggered"] = True
                 logs.append(
                     {
                         "ts": _now_ts(),

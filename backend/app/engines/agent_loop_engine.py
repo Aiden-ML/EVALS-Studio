@@ -292,13 +292,39 @@ def _create_eval_agent(model: Any, deps: EvalAgentDeps):
             raise ModelRetry("当前仓库不是本地 Git 仓库，无法读取本地文件，请改用 inspect_repo 查看提交 Diff。")
 
         root = Path(d.repo_address).resolve()
-        target = (root / relative_path.lstrip("/\\")).resolve()
+        rel_clean = relative_path.lstrip("/\\").replace("\\", "/")
+        target = (root / rel_clean).resolve()
         if not target.is_relative_to(root):
             raise ModelRetry(f"安全拦截：路径 '{relative_path}' 超出仓库根目录范围，请提供仓库内相对路径。")
-        if not target.exists() or not target.is_file():
-            raise ModelRetry(f"文件 '{relative_path}' 不存在，请先通过 inspect_repo 确认正确的文件路径。")
 
-        lines = target.read_text(encoding="utf-8", errors="ignore").splitlines()
+        pinned_sha = (d.commit_sha or "").strip()
+        if pinned_sha and (root / ".git").exists():
+            if pinned_sha.startswith("-"):
+                raise ModelRetry(f"非法提交引用 '{pinned_sha}'。")
+            try:
+                from git import Repo as GitRepo
+
+                g_repo = GitRepo(str(root), search_parent_directories=False)
+                try:
+                    commit_obj = g_repo.commit(pinned_sha)
+                    posix_rel = target.relative_to(root).as_posix()
+                    blob = commit_obj.tree / posix_rel
+                    raw_text = blob.data_stream.read().decode("utf-8", errors="ignore")
+                finally:
+                    g_repo.close()
+            except KeyError as exc:
+                raise ModelRetry(
+                    f"文件 '{relative_path}' 在锁定提交 #{pinned_sha} 中不存在，请先通过 inspect_repo 确认路径。"
+                ) from exc
+            except Exception as exc:
+                raise ModelRetry(
+                    f"无法从锁定提交 #{pinned_sha} 读取文件 '{relative_path}'：{exc}"
+                ) from exc
+            lines = raw_text.splitlines()
+        else:
+            if not target.exists() or not target.is_file():
+                raise ModelRetry(f"文件 '{relative_path}' 不存在，请先通过 inspect_repo 确认正确的文件路径。")
+            lines = target.read_text(encoding="utf-8", errors="ignore").splitlines()
         s = max(1, start_line)
         e = min(len(lines), max(s, min(end_line, s + 160)))
         snippet = "\n".join(f"{idx}: {lines[idx - 1]}" for idx in range(s, e + 1))

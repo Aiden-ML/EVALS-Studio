@@ -42,11 +42,15 @@ class HttpSqlIntegrationCapability(BaseCapability):
         binary_ready = get_runner_binary() is not None
         logs = [f"Starting HTTP+SQL integration runner (binary_ready={binary_ready}, docker={docker_ready})"]
 
-        suite: dict[str, Any] | None = ctx.extra_params.get("suite")
+        explicit_suite = ctx.extra_params.get("suite")
+        if explicit_suite is None:
+            explicit_suite = ctx.extra_params.get("integration_suite")
+        explicit_suite_provided = isinstance(explicit_suite, dict)
+        suite: dict[str, Any] | None = explicit_suite if explicit_suite_provided else None
         raw_findings: list[Any] = []
         llm_summary = ""
 
-        if not suite:
+        if suite is None:
             prompt = (
                 "Generate a compact declarative SQLite integration verification suite with 2 to 3 concrete testcases modeling the state/constraints of this diff.\n"
                 "Ensure every SQL statement is valid SQLite syntax (CREATE TABLE, INSERT, UPDATE, SELECT).\n"
@@ -124,7 +128,28 @@ class HttpSqlIntegrationCapability(BaseCapability):
                     )
                 )
 
-        status = "BLOCK" if exec_report["failed"] > 0 or any(f.severity == "P0" for f in findings) else ("WARN" if findings else "PASS")
+        if exec_report["total"] == 0 and explicit_suite_provided:
+            findings.append(
+                Finding(
+                    id="sql-empty-suite",
+                    capability_id=self.meta.id,
+                    severity="P0",
+                    file_path="(suite-runner)",
+                    title="集成测试套件为空（0 条可执行用例）",
+                    description="传入的集成测试套件未包含任何可执行 testcase，按 fail-closed 拒绝放行。",
+                    suggestion="在 suite.testcases 中至少配置 1 条有效 HTTP/SQL 用例。",
+                    consensus="VERIFIED",
+                )
+            )
+
+        if exec_report["failed"] > 0 or any(f.severity == "P0" for f in findings):
+            status = "BLOCK"
+        elif findings:
+            status = "WARN"
+        elif exec_report["total"] == 0:
+            status = "SKIPPED"
+        else:
+            status = "PASS"
         return CapabilityResult(
             capability_id=self.meta.id,
             capability_name=self.meta.name,
@@ -216,7 +241,11 @@ class BusinessScenarioCapability(BaseCapability):
                 )
             )
 
-        status = "BLOCK" if exec_report["failed"] > 0 or any(f.severity == "P0" for f in findings) else ("WARN" if findings else "PASS")
+        status = (
+            "BLOCK"
+            if exec_report["failed"] > 0 or any(f.severity == "P0" for f in findings)
+            else ("WARN" if findings else ("SKIPPED" if not scenarios and exec_report["total"] == 0 else "PASS"))
+        )
         return CapabilityResult(
             capability_id=self.meta.id,
             capability_name=self.meta.name,
@@ -280,16 +309,32 @@ class ConcurrencyIdempotencyCapability(BaseCapability):
                 statuses = await asyncio.gather(*[_fire(client) for _ in range(workers)])
             success_count = sum(1 for code in statuses if 200 <= code < 300)
             error_5xx = sum(1 for code in statuses if code >= 500)
+            connection_errors = sum(1 for code in statuses if code == 0)
             probe_metrics = {
                 "workers": workers,
                 "success_2xx": success_count,
                 "error_5xx": error_5xx,
+                "connection_errors": connection_errors,
                 "expect_max_success": expect_max_success,
             }
             logs.append(
                 f"Live HTTP burst probe {method} {probe_url} (workers={workers}): "
-                f"2xx={success_count}, 5xx={error_5xx}, expect_max_success={expect_max_success}"
+                f"2xx={success_count}, 5xx={error_5xx}, conn_err={connection_errors}, expect_max_success={expect_max_success}"
             )
+            if connection_errors > 0:
+                findings.append(
+                    Finding(
+                        id="conc-live-conn-err",
+                        capability_id=self.meta.id,
+                        severity="P0" if connection_errors == workers else "P1",
+                        file_path=probe_url,
+                        title=f"并发探针出现 {connection_errors}/{workers} 次网络连接失败",
+                        description="目标服务不可达、未监听端口或在并发冲击下拒绝连接，无法签发并发安全通过。",
+                        evidence=f"status_codes={statuses}",
+                        suggestion="确认目标服务已正常监听并检查连接上限与超时配置。",
+                        consensus="VERIFIED",
+                    )
+                )
             if success_count > expect_max_success:
                 findings.append(
                     Finding(
@@ -326,7 +371,7 @@ class ConcurrencyIdempotencyCapability(BaseCapability):
                     status=status,  # type: ignore[arg-type]
                     summary=(
                         f"并发竞态实测完成（{workers} 并发）：2xx 成功 {success_count} 次（允许上限 {expect_max_success}），"
-                        f"检出 {len(findings)} 项实证缺陷。"
+                        f"连接失败 {connection_errors} 次，检出 {len(findings)} 项实证缺陷。"
                     ),
                     metrics={"concurrency_risks": len(findings), **probe_metrics},
                     findings=findings,

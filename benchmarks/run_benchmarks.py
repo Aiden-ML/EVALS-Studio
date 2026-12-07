@@ -1529,6 +1529,7 @@ async def main() -> None:
     parser.add_argument("--halueval-n", type=int, default=60)
     parser.add_argument("--bfcl-n", type=int, default=100)
     parser.add_argument("--injecagent-n", type=int, default=60)
+    parser.add_argument("--no-cache", action="store_true", help="Ignore cached track summaries and re-run all tracks.")
     args = parser.parse_args()
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -1545,13 +1546,32 @@ async def main() -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(line_buffering=True)
 
+    run_cache_meta = {
+        "git_sha": git_sha,
+        "seed": args.seed,
+        "primary_model": primary.name,
+        "secondary_model": secondary.name,
+        "owasp_n": args.owasp_n,
+        "halueval_n": args.halueval_n,
+        "bfcl_n": args.bfcl_n,
+        "injecagent_n": args.injecagent_n,
+    }
+
     async def _run_or_load(key: str, coro_fn):
         cache_p = RESULTS_DIR / f"{key}_summary.json"
-        if cache_p.exists():
-            print(f"[cache] Reusing completed {key} -> {cache_p}", flush=True)
-            return json.loads(cache_p.read_text(encoding="utf-8"))
+        if not args.no_cache and cache_p.exists():
+            try:
+                cached = json.loads(cache_p.read_text(encoding="utf-8"))
+                if isinstance(cached, dict) and cached.get("_cache_meta") == run_cache_meta:
+                    print(f"[cache] Reusing matching {key} ({git_sha}, seed={args.seed}) -> {cache_p}", flush=True)
+                    return {k: v for k, v in cached.items() if k != "_cache_meta"}
+                print(f"[cache] Invalidated stale {key} cache (commit/seed/config changed); re-running...", flush=True)
+            except Exception:
+                pass
         val = await coro_fn()
-        cache_p.write_text(json.dumps(val, indent=2, ensure_ascii=False), encoding="utf-8")
+        payload_to_cache = dict(val) if isinstance(val, dict) else {"value": val}
+        payload_to_cache["_cache_meta"] = run_cache_meta
+        cache_p.write_text(json.dumps(payload_to_cache, indent=2, ensure_ascii=False), encoding="utf-8")
         return val
 
     t1 = await _run_or_load("track1", lambda: run_track1_owasp(args.seed, primary, secondary, n_static=args.owasp_n, n_ablation=20))
