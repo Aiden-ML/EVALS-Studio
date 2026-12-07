@@ -75,6 +75,7 @@ flowchart TD
 1. **L1 确定性硬路由（`core/agent_router.py`）**：纯代码 0ms 解析 `@评测模板`、`《报告模板》`、`/Skill`、`#SHA` 与附件；命中 `@模板` 直接走步骤 3 编排器，保证 100% 服从固定顺序。
 2. **强类型 Tool-Calling 循环（`engines/agent_loop_engine.py`）**：开放式指令进入成熟强类型 Agent Loop，提供 `inspect_repo`、`read_repo_file`、`list_eval_catalog`、`run_eval_pipeline` 四个受控工具，支持 `ModelRetry` 自动自纠错与 `UsageLimits` 步数熔断。
 3. **Completion Verifier 强制完成门禁**：代码级 `output_validator` 校验——当用户意图为评测/审计/扫描时，如果模型未真实调用过 `run_eval_pipeline` 就尝试直接输出结论，门禁将拒绝结束并强制打回重调工具。
+4. **人机互动消息队列与审批门禁（`core/hitl_manager.py`）**：Agent 运行中支持用户持续往 FIFO 队列注入补充指令（或消费前撤回），框架在每个工具返回边界与 `output_validator` 终态门禁前自动消费注入；开启「人工审批」后，启动评测流水线前会暂停等待人工批准（可附带意见或微调层编排）、驳回让模型自纠错调整，或一键协同中止 Agent 与底层编排任务。
 
 ### 2.4 单一数据源持久化（SQLite WAL）
 所有核心状态（仓库与提交缓存、模型配置及本地加密/掩码密钥、评测与报告模板、编排任务与断点、对话富文本记录、上传附件解析文本）均持久化在 `backend/data/evals_studio.db`（WAL 模式），前端无任何假 Mock 状态，刷新页面即可完整恢复上下文。

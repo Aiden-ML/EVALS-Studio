@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from ..capabilities.base import ModelEndpoint
 from ..capabilities.registry import get_capability, list_capabilities_meta
 from ..core.guardrails import redact_secrets, safe_truncate
+from ..core.hitl_manager import hitl_manager
 from ..core.orchestrator import (
     create_orchestrated_task_record,
     run_orchestrated_task,
@@ -50,11 +51,37 @@ class EvalAgentDeps:
     attachment_ids: list[str] = field(default_factory=list)
     skills_instructions: list[str] = field(default_factory=list)
     requires_evaluation: bool = False
+    run_id: str = ""
+    require_approval: bool = False
+    approval_timeout_sec: float = 300.0
     emit: Callable[[str, dict[str, Any]], None] = field(default=lambda _ev, _data: None)
     # Mutable runtime tracking populated when tools execute
     executed_task_id: str | None = None
     executed_task_out: dict[str, Any] | None = None
     tool_trace: list[str] = field(default_factory=list)
+    consumed_steering: list[str] = field(default_factory=list)
+
+
+def _consume_steering_notes(deps: EvalAgentDeps) -> str:
+    """Drain any queued mid-run human messages and format them for immediate model visibility."""
+    if not deps.run_id:
+        return ""
+    items = hitl_manager.drain_queued_messages(deps.run_id)
+    if not items:
+        return ""
+    for item in items:
+        deps.consumed_steering.append(item.content)
+    preview = "；".join(item.content[:80] for item in items)
+    deps.emit(
+        "thinking",
+        {"delta": f"\n[人机队列] 已实时注入 {len(items)} 条人工补充指令：{preview}\n"},
+    )
+    return hitl_manager.format_steering_injection(items)
+
+
+def _raise_if_cancelled(deps: EvalAgentDeps) -> None:
+    if deps.run_id and hitl_manager.is_cancelled(deps.run_id):
+        raise asyncio.CancelledError("Agent run cancelled by user")
 
 
 async def execute_pipeline_with_live_bridge(
@@ -114,9 +141,13 @@ async def execute_pipeline_with_live_bridge(
                 continue
 
     forwarder = asyncio.create_task(_forward_live_stages())
+    if deps.run_id:
+        hitl_manager.bind_active_task(deps.run_id, task_id)
     try:
         final_out = await run_orchestrated_task(task_id, session_factory=deps.session_factory)
     finally:
+        if deps.run_id:
+            hitl_manager.bind_active_task(deps.run_id, None)
         stop_forwarding.set()
         await asyncio.gather(forwarder, return_exceptions=True)
         task_bus.unsubscribe(task_id, queue)
@@ -182,6 +213,7 @@ def _create_eval_agent(model: Any, deps: EvalAgentDeps):
     async def inspect_repo(ctx: RunContext[EvalAgentDeps], commit_sha: str = "") -> str:
         """查看当前仓库的分支列表、最近 5 条提交记录以及指定提交（默认最新提交）的真实 Git Diff。"""
         d = ctx.deps
+        _raise_if_cancelled(d)
         target_sha = commit_sha.strip() or d.commit_sha or "HEAD"
         d.tool_trace.append(f"inspect_repo({target_sha})")
         d.emit("thinking", {"delta": f"\n[工具] inspect_repo：正在拉取 {d.repo_name} #{target_sha} 的变更 Diff...\n"})
@@ -210,9 +242,10 @@ def _create_eval_agent(model: Any, deps: EvalAgentDeps):
                 diff_summary = f"读取提交 Diff 失败: {exc}"
 
         commit_lines = [f"- #{c.get('sha', '')} ({c.get('branch', '')}) {c.get('message', '')}" for c in commits]
+        steering_note = _consume_steering_notes(d)
         return (
             f"仓库: {d.repo_name} | 分支: {', '.join(branches[:10])}\n"
-            f"最近提交:\n" + ("\n".join(commit_lines) or "- (无)") + "\n\n" + diff_summary
+            f"最近提交:\n" + ("\n".join(commit_lines) or "- (无)") + "\n\n" + diff_summary + steering_note
         )
 
     @agent.tool
@@ -224,6 +257,7 @@ def _create_eval_agent(model: Any, deps: EvalAgentDeps):
     ) -> str:
         """只读读取当前本地仓库内指定相对路径文件的代码片段（带路径穿越防护）。"""
         d = ctx.deps
+        _raise_if_cancelled(d)
         d.tool_trace.append(f"read_repo_file({relative_path}:{start_line}-{end_line})")
         d.emit("thinking", {"delta": f"[工具] read_repo_file：读取 {relative_path} (L{start_line}-L{end_line})...\n"})
 
@@ -241,12 +275,17 @@ def _create_eval_agent(model: Any, deps: EvalAgentDeps):
         s = max(1, start_line)
         e = min(len(lines), max(s, min(end_line, s + 160)))
         snippet = "\n".join(f"{idx}: {lines[idx - 1]}" for idx in range(s, e + 1))
-        return f"文件 {relative_path} (L{s}-L{e} / 共 {len(lines)} 行):\n{redact_secrets(safe_truncate(snippet, 5000))}"
+        steering_note = _consume_steering_notes(d)
+        return (
+            f"文件 {relative_path} (L{s}-L{e} / 共 {len(lines)} 行):\n"
+            f"{redact_secrets(safe_truncate(snippet, 5000))}{steering_note}"
+        )
 
     @agent.tool
     async def list_eval_catalog(ctx: RunContext[EvalAgentDeps]) -> str:
         """查询当前工作台所有可用的 18 项原子评测能力、已启用评测模板与报告模板。"""
         d = ctx.deps
+        _raise_if_cancelled(d)
         d.tool_trace.append("list_eval_catalog()")
         caps = list_capabilities_meta()
         db = d.session_factory()
@@ -258,10 +297,12 @@ def _create_eval_agent(model: Any, deps: EvalAgentDeps):
         cap_list = [f"{c.id}: {c.name} ({c.category})" for c in caps]
         tpl_list = [f"{t.id}: {t.name} layers={t.layers_json}" for t in eval_tpls]
         rep_list = [f"{r.id}: {r.name}" for r in rep_tpls]
+        steering_note = _consume_steering_notes(d)
         return (
             "可用原子能力:\n" + "\n".join(cap_list)
             + "\n\n已启用评测模板:\n" + ("\n".join(tpl_list) or "(无)")
             + "\n\n已启用报告模板:\n" + ("\n".join(rep_list) or "(无)")
+            + steering_note
         )
 
     @agent.tool
@@ -278,6 +319,7 @@ def _create_eval_agent(model: Any, deps: EvalAgentDeps):
         layers 为二维能力 ID 数组（如 [["cap-lint", "cap-sca"], ["cap-dual"]]），外层串行、内层并发。
         """
         d = ctx.deps
+        _raise_if_cancelled(d)
         clean_layers = [[cid.strip() for cid in layer if cid and cid.strip()] for layer in layers if layer]
         clean_layers = [layer for layer in clean_layers if layer]
         if not clean_layers:
@@ -287,6 +329,51 @@ def _create_eval_agent(model: Any, deps: EvalAgentDeps):
             raise ModelRetry(
                 f"包含未注册的原子能力 ID: {', '.join(sorted(set(invalid)))}。"
                 "请仅使用系统提示中列出的 18 项合法能力 ID 重新调用 run_eval_pipeline。"
+            )
+
+        approval_note = ""
+        if d.require_approval and d.run_id:
+            d.emit(
+                "thinking",
+                {
+                    "delta": (
+                        f"\n[人工审批门禁] 已暂停等待人工确认执行计划：{json.dumps(clean_layers, ensure_ascii=False)}...\n"
+                    )
+                },
+            )
+            gate = await hitl_manager.request_approval(
+                d.run_id,
+                action_type="run_eval_pipeline",
+                title=task_name.strip() or f"{d.repo_name} · 评测流水线审批",
+                summary=f"计划启动 {len(clean_layers)} 阶段 / {sum(len(x) for x in clean_layers)} 项原子能力（模式：{eval_mode or d.eval_mode}）",
+                payload={
+                    "layers": clean_layers,
+                    "taskName": task_name.strip() or f"{d.repo_name} · Agent 编排评测",
+                    "evalMode": eval_mode or d.eval_mode,
+                    "failFast": fail_fast,
+                    "reportTemplateId": report_template_id or d.report_template_id,
+                },
+                timeout_sec=d.approval_timeout_sec,
+            )
+            if gate.status == "cancelled":
+                raise asyncio.CancelledError("人工中止了本次评测执行")
+            if gate.status != "approved":
+                reason = gate.decision_note or ("审批超时" if gate.status == "timeout" else "人工驳回")
+                d.emit("thinking", {"delta": f"[人工审批门禁] 执行计划被驳回：{reason}\n"})
+                raise ModelRetry(
+                    f"人工审批未通过（状态：{gate.status}，人工意见：{reason}）。"
+                    "请严格遵循人工意见调整编排方案后重新申请执行，或在不需重跑时直接回复说明。"
+                )
+            if gate.edited_layers:
+                edited_clean = [[cid.strip() for cid in ly if cid and cid.strip()] for ly in gate.edited_layers if ly]
+                edited_clean = [ly for ly in edited_clean if ly]
+                if edited_clean and all(get_capability(cid) is not None for ly in edited_clean for cid in ly):
+                    clean_layers = edited_clean
+            if gate.decision_note:
+                approval_note = f"\n- 人工审批备注：{gate.decision_note}"
+            d.emit(
+                "thinking",
+                {"delta": f"[人工审批门禁] 已批准执行：{json.dumps(clean_layers, ensure_ascii=False)}{approval_note}\n"},
             )
 
         d.tool_trace.append(f"run_eval_pipeline({clean_layers})")
@@ -307,18 +394,27 @@ def _create_eval_agent(model: Any, deps: EvalAgentDeps):
             eval_mode=eval_mode or d.eval_mode,
             fail_fast=fail_fast,
         )
+        _raise_if_cancelled(d)
         report_md = str(final_out.get("reportMarkdown") or "")
+        steering_note = _consume_steering_notes(d)
         return (
             f"评测流水线执行完毕！\n"
             f"- 任务 ID: {final_out.get('id')}\n"
             f"- 最终状态: {final_out.get('status')} (进度 {final_out.get('progressPct')}%)\n"
-            f"- 落盘报告路径: {final_out.get('reportPath') or final_out.get('savePath')}\n"
-            f"- 报告内容摘要:\n{safe_truncate(report_md, 4500)}"
+            f"- 落盘报告路径: {final_out.get('reportPath') or final_out.get('savePath')}{approval_note}\n"
+            f"- 报告内容摘要:\n{safe_truncate(report_md, 4500)}{steering_note}"
         )
 
     @agent.output_validator
     async def validate_completion(ctx: RunContext[EvalAgentDeps], output: str) -> str:
-        """Mandatory Completion Verifier: block hallucinated evaluation outputs without tool execution."""
+        """Mandatory Completion Verifier + late-arrival HITL Steering Queue drain."""
+        _raise_if_cancelled(ctx.deps)
+        late_steering = _consume_steering_notes(ctx.deps)
+        if late_steering:
+            raise ModelRetry(
+                "在即将输出最终结果前收到人工实时插队补充指令，请立即响应以下要求（如需补跑评测请继续调用工具），"
+                f"然后输出更新后的完整总结：{late_steering}"
+            )
         if ctx.deps.requires_evaluation and not ctx.deps.executed_task_id:
             ctx.deps.emit(
                 "thinking",
@@ -403,4 +499,5 @@ async def run_autonomous_agent_loop(
         "task_id": deps.executed_task_id,
         "task_out": deps.executed_task_out,
         "tool_trace": list(deps.tool_trace),
+        "consumed_steering": list(deps.consumed_steering),
     }

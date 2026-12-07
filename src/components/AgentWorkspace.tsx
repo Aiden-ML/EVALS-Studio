@@ -15,10 +15,13 @@ import {
   Image as ImageIcon,
   Layers,
   ListChecks,
+  ListPlus,
   Mic,
   MoreHorizontal,
   Plus,
+  ShieldCheck,
   Sparkles,
+  Square,
   Trash2,
   X,
 } from 'lucide-react';
@@ -78,6 +81,17 @@ export const AgentWorkspace: React.FC<{ onToast: (msg: string) => void }> = ({ o
   const toggleMessageStage = useEvalsStore((s) => s.toggleMessageStage);
   const sendAgentMessage = useEvalsStore((s) => s.sendAgentMessage);
 
+  const agentRequireApproval = useEvalsStore((s) => s.agentRequireApproval);
+  const toggleAgentRequireApproval = useEvalsStore((s) => s.toggleAgentRequireApproval);
+  const activeAgentRunId = useEvalsStore((s) => s.activeAgentRunId);
+  const activeAgentConvId = useEvalsStore((s) => s.activeAgentConvId);
+  const agentSteeringQueue = useEvalsStore((s) => s.agentSteeringQueue);
+  const pendingAgentApproval = useEvalsStore((s) => s.pendingAgentApproval);
+  const enqueueAgentSteering = useEvalsStore((s) => s.enqueueAgentSteering);
+  const withdrawAgentSteering = useEvalsStore((s) => s.withdrawAgentSteering);
+  const resolveAgentApproval = useEvalsStore((s) => s.resolveAgentApproval);
+  const cancelActiveAgentRun = useEvalsStore((s) => s.cancelActiveAgentRun);
+
   const selectedChatModel = useEvalsStore((s) => s.selectedChatModel);
   const setSelectedChatModel = useEvalsStore((s) => s.setSelectedChatModel);
   const models = useEvalsStore((s) => s.models);
@@ -98,6 +112,7 @@ export const AgentWorkspace: React.FC<{ onToast: (msg: string) => void }> = ({ o
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [approvalNote, setApprovalNote] = useState('');
 
   const handleCopyMsg = (msgId: string, text: string) => {
     navigator.clipboard?.writeText(text);
@@ -121,6 +136,12 @@ export const AgentWorkspace: React.FC<{ onToast: (msg: string) => void }> = ({ o
 
   const activeConv = conversations.find((c) => c.id === activeConversationId) || conversations[0];
   const activeRepo = repos.find((r) => r.id === activeConv?.repoId) || repos[0];
+  const isCurrentConvStreaming = Boolean(activeConv?.messages.some((m) => m.isStreaming));
+  const canEnqueueSteering = Boolean(activeAgentRunId && activeAgentConvId === activeConv?.id);
+  const visibleSteeringQueue =
+    activeAgentConvId === activeConv?.id
+      ? agentSteeringQueue.filter((q) => q.status !== 'cancelled')
+      : [];
   const enabledModels = models.filter((m) => m.enabled);
   const currentModelObj =
     models.find((m) => m.name === selectedChatModel) || enabledModels[0] || models[0];
@@ -217,6 +238,19 @@ export const AgentWorkspace: React.FC<{ onToast: (msg: string) => void }> = ({ o
 
   const handleSend = () => {
     const trimmed = inputValue.trim();
+    if (canEnqueueSteering) {
+      if (!trimmed) return;
+      void enqueueAgentSteering(trimmed).then((ok) => {
+        if (ok) {
+          onToast('已加入人机消息队列，将在 Agent 下一决策步实时注入');
+        } else {
+          onToast('当前会话已结束，无法入队');
+        }
+      });
+      setInputValue('');
+      setSlashOpen(false);
+      return;
+    }
     if (!trimmed && attachments.length === 0) return;
     sendAgentMessage(
       trimmed || '请结合所附文档对最新提交执行交叉评测并输出诊断报告。',
@@ -861,6 +895,79 @@ export const AgentWorkspace: React.FC<{ onToast: (msg: string) => void }> = ({ o
                         </div>
                       )}
 
+                      {/* 2.5 Inline Human-in-the-Loop Approval Gate Card */}
+                      {msg.isStreaming &&
+                        pendingAgentApproval &&
+                        activeAgentConvId === activeConv?.id && (
+                          <div className="rounded-[12px] border-[1.5px] border-ink bg-yellow-soft/60 p-3.5 space-y-2.5">
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="space-y-0.5 min-w-0">
+                                <div className="flex items-center gap-1.5 text-xs font-black text-ink">
+                                  <ShieldCheck className="w-4 h-4 text-ink shrink-0" />
+                                  <span>人工审批门禁 · {pendingAgentApproval.title}</span>
+                                </div>
+                                <p className="text-[11.5px] text-muted">
+                                  {pendingAgentApproval.summary}
+                                </p>
+                              </div>
+                              <span className="px-2 py-0.5 rounded-full bg-yellow border border-ink text-[10px] font-bold text-ink shrink-0">
+                                等待确认
+                              </span>
+                            </div>
+
+                            {Array.isArray(pendingAgentApproval.payload?.layers) &&
+                              pendingAgentApproval.payload.layers.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {pendingAgentApproval.payload.layers.map((layer, lIdx) => (
+                                    <span
+                                      key={lIdx}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-300 text-[11px] font-mono text-ink"
+                                    >
+                                      <span className="text-[10px] font-bold text-muted">
+                                        L{lIdx + 1}
+                                      </span>
+                                      {layer.join(' + ')}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                value={approvalNote}
+                                onChange={(e) => setApprovalNote(e.target.value)}
+                                placeholder="可选：补充审批意见或驳回调度要求..."
+                                className="selectable-text flex-1 h-8 px-2.5 rounded-[8px] bg-white border border-slate-300 text-xs text-ink placeholder:text-lightMuted outline-none focus:border-ink"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const note = approvalNote.trim();
+                                  setApprovalNote('');
+                                  void resolveAgentApproval('approve', note);
+                                  onToast('已批准执行评测流水线');
+                                }}
+                                className="h-8 px-3 rounded-[8px] bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-bold transition-colors cursor-pointer shrink-0"
+                              >
+                                批准执行
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const note = approvalNote.trim() || '请重新调整评测能力组合';
+                                  setApprovalNote('');
+                                  void resolveAgentApproval('reject', note);
+                                  onToast('已驳回计划并通知 Agent 调整');
+                                }}
+                                className="h-8 px-3 rounded-[8px] bg-white hover:bg-red-50 border border-slate-300 hover:border-[#DC2626] text-[#DC2626] text-xs font-bold transition-colors cursor-pointer shrink-0"
+                              >
+                                驳回调整
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
                       {/* 3. Live Streaming Markdown Content */}
                       {msg.content && (
                         <div className="relative">
@@ -1023,7 +1130,61 @@ export const AgentWorkspace: React.FC<{ onToast: (msg: string) => void }> = ({ o
                 )}
               </AnimatePresence>
 
-              {/* Main Composer Box (Clean border, no offset shadow, borderless + and model selector!) */}
+              {/* Live HITL Steering Queue Tray */}
+              <AnimatePresence>
+                {visibleSteeringQueue.length > 0 && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: 4 }}
+                    className="mb-2 rounded-[12px] bg-white border border-slate-200 px-3 py-2 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between text-[11px] font-bold text-muted">
+                      <span className="inline-flex items-center gap-1.5 text-ink">
+                        <ListPlus className="w-3.5 h-3.5 text-[#2563EB]" />
+                        人机互动消息队列 ({visibleSteeringQueue.filter((q) => q.status === 'queued').length} 待注入 / {visibleSteeringQueue.length} 总计)
+                      </span>
+                      <span className="text-[10.5px] text-lightMuted">
+                        Agent 将在下一工具或校验边界自动消费
+                      </span>
+                    </div>
+                    <div className="space-y-1 max-h-[96px] overflow-y-auto">
+                      {visibleSteeringQueue.map((item) => (
+                        <div
+                          key={item.id}
+                          className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-[8px] bg-canvas border border-slate-200 text-xs"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className={cn(
+                                'px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0',
+                                item.status === 'consumed'
+                                  ? 'bg-[#DCFCE7] text-[#15803D]'
+                                  : 'bg-yellow-soft text-ink'
+                              )}
+                            >
+                              {item.status === 'consumed' ? '已注入' : '排队中'}
+                            </span>
+                            <span className="text-ink truncate">{item.content}</span>
+                          </div>
+                          {item.status === 'queued' && (
+                            <button
+                              type="button"
+                              onClick={() => void withdrawAgentSteering(item.id)}
+                              title="撤回该条排队指令"
+                              className="p-0.5 text-lightMuted hover:text-[#DC2626] cursor-pointer shrink-0"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              {/* Main Composer Box */}
               <div className="bg-white border border-slate-300 focus-within:border-slate-500 rounded-[20px] p-3.5 space-y-2 transition-colors">
                 {/* Staged Attachments Tray */}
                 <AnimatePresence>
@@ -1078,7 +1239,11 @@ export const AgentWorkspace: React.FC<{ onToast: (msg: string) => void }> = ({ o
                       handleSend();
                     }
                   }}
-                  placeholder="描述评测目标，输入 / 调用 Skill，输入 @ 引用评测模板..."
+                  placeholder={
+                    canEnqueueSteering
+                      ? 'Agent 执行中：输入补充指令加入人机消息队列（Enter 入队，下一决策步注入）...'
+                      : '描述评测目标，输入 / 调用 Skill，输入 @ 引用评测模板...'
+                  }
                   className="selectable-text w-full resize-none bg-transparent text-[13.5px] text-ink placeholder:text-lightMuted outline-none leading-relaxed px-1"
                 />
 
@@ -1170,10 +1335,49 @@ export const AgentWorkspace: React.FC<{ onToast: (msg: string) => void }> = ({ o
                         )}
                       </AnimatePresence>
                     </div>
+
+                    {/* Optional Human-in-the-Loop Approval Gate Toggle */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        toggleAgentRequireApproval();
+                        onToast(
+                          !agentRequireApproval
+                            ? '已开启人工审批门禁：Agent 启动评测流水线前将暂停等待确认'
+                            : '已切换为全自动执行模式'
+                        );
+                      }}
+                      title="开启后，Agent 调用评测流水线前会暂停等待人工批准或驳回"
+                      className={cn(
+                        'h-7 px-2 rounded-[8px] inline-flex items-center gap-1 text-[11px] font-bold border transition-colors cursor-pointer',
+                        agentRequireApproval
+                          ? 'bg-yellow-soft border-ink text-ink'
+                          : 'bg-transparent border-transparent text-muted hover:text-ink hover:bg-subtle/70'
+                      )}
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      <span>人工审批</span>
+                    </button>
                   </div>
 
-                  {/* Right: Clean Voice Mic + Active Blue Send Circle */}
+                  {/* Right: Voice Mic + Optional Stop + Send/Enqueue Circle */}
                   <div className="flex items-center gap-1.5">
+                    {isCurrentConvStreaming && (
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: 0.92 }}
+                        onClick={() => {
+                          void cancelActiveAgentRun();
+                          onToast('已发送中止指令');
+                        }}
+                        title="中止当前 Agent 执行"
+                        className="h-8 px-2.5 rounded-full bg-ink text-white hover:bg-slate-800 inline-flex items-center gap-1 text-[11px] font-bold transition-colors cursor-pointer"
+                      >
+                        <Square className="w-3 h-3 fill-current" />
+                        <span>中止</span>
+                      </motion.button>
+                    )}
+
                     <motion.button
                       type="button"
                       whileTap={{ scale: 0.9 }}
@@ -1212,7 +1416,11 @@ export const AgentWorkspace: React.FC<{ onToast: (msg: string) => void }> = ({ o
                           whileHover={canSend ? { scale: 1.06 } : undefined}
                           whileTap={canSend ? { scale: 0.92 } : undefined}
                           transition={SPRING_DAMPED}
-                          title="发送评测指令 (Enter)"
+                          title={
+                            canEnqueueSteering
+                              ? '加入人机消息队列 (Enter)'
+                              : '发送评测指令 (Enter)'
+                          }
                           className={cn(
                             'w-8 h-8 rounded-full flex items-center justify-center transition-colors',
                             canSend
@@ -1220,7 +1428,11 @@ export const AgentWorkspace: React.FC<{ onToast: (msg: string) => void }> = ({ o
                               : 'text-slate-400 cursor-not-allowed'
                           )}
                         >
-                          <ArrowUp className="w-4 h-4 stroke-[2.6]" />
+                          {canEnqueueSteering ? (
+                            <ListPlus className="w-4 h-4 stroke-[2.4]" />
+                          ) : (
+                            <ArrowUp className="w-4 h-4 stroke-[2.6]" />
+                          )}
                         </motion.button>
                       );
                     })()}

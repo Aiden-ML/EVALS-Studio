@@ -63,19 +63,25 @@
 
 ---
 
-## 4. Agent 对话实时流（Step 4）
+## 4. Agent 对话实时流与人机互动消息队列（Step 4 + HITL）
 
 | 方法 | 路径 | 说明 |
 | :--- | :--- | :--- |
-| `POST` | `/api/agent/chat/stream` | 混合路由 Agent 对话 SSE 接口（支持 `@评测模板`、`《报告模板》`、`/Skill`、`#SHA` 与 `attachmentIds`） |
+| `POST` | `/api/agent/chat/stream` | 混合路由 Agent 对话 SSE 接口（支持 `@评测模板`、`《报告模板》`、`/Skill`、`#SHA`、`attachmentIds` 与 `requireApproval`） |
+| `GET` | `/api/agent/runs/{run_id}` | 查询活跃或近期 Agent 会话状态（含排队指令与待审批门禁） |
+| `POST` | `/api/agent/runs/{run_id}/queue` | 运行中实时入队人工插队指令（Steering Queue，最多 20 条，在下一工具或校验边界自动注入） |
+| `DELETE` | `/api/agent/runs/{run_id}/queue/{item_id}` | 在 Agent 消费前撤回指定排队指令 |
+| `POST` | `/api/agent/runs/{run_id}/approval` | 批准（可选修改 `editedLayers`）或驳回暂停中的人工审批门禁 |
+| `POST` | `/api/agent/runs/{run_id}/cancel` | 优雅中止运行中的 Agent 会话、待审批门禁及关联编排流水线 |
 
 **Agent SSE 事件类型**：
-- `init`：返回持久化后的用户消息、服务端分配的 `agentMessageId` 与命中路由模式（`fixed_template` / `autonomous_loop`）
-- `thinking`：L1 路由追踪、工具调用过程与模型推理思考增量
+- `init`：返回会话 `runId`、持久化后的用户消息、服务端分配的 `agentMessageId` 与命中路由模式（`fixed_template` / `autonomous_loop`）
+- `thinking`：L1 路由追踪、工具调用过程、人机队列注入记录与模型推理思考增量
+- `queue_updated` / `queue_consumed`：人机互动消息队列状态变化与消费回执
+- `approval_required` / `approval_resolved`：人工审批门禁暂停请求与审批结果通知
 - `stages`：实时桥接自步骤 3 编排器的 `{ taskId, stages, pixelStates, task }`
 - `content_delta`：Markdown 总结正文流式分片
-- `done`：持久化落库后的最终 `{ userMessage, assistantMessage, task, conversationTitle }`
-- `error`：结构化错误兜底事件
+- `done` / `cancelled` / `error`：终态持久化事件
 
 ---
 

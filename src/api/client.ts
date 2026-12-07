@@ -321,6 +321,7 @@ export const api = {
       attachmentsMeta?: AttachmentItem[];
       branch?: string;
       commitSha?: string;
+      requireApproval?: boolean;
     },
     onEvent: (event: string, data: Record<string, unknown>) => void,
     signal?: AbortSignal
@@ -375,6 +376,49 @@ export const api = {
       }
     }
   },
+
+  // Agent HITL Steering Queue & Approval Gate
+  enqueueAgentSteering: (runId: string, message: string) =>
+    requestJson<{ item: Record<string, unknown>; queue: Record<string, unknown>[] }>(
+      `/api/agent/runs/${encodeURIComponent(runId)}/queue`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ message }),
+      }
+    ),
+
+  withdrawAgentSteering: (runId: string, itemId: string) =>
+    requestJson<{ ok: boolean; queue: Record<string, unknown>[] }>(
+      `/api/agent/runs/${encodeURIComponent(runId)}/queue/${encodeURIComponent(itemId)}`,
+      {
+        method: 'DELETE',
+      }
+    ),
+
+  resolveAgentApproval: (
+    runId: string,
+    payload: {
+      approvalId: string;
+      decision: 'approve' | 'reject';
+      note?: string;
+      editedLayers?: string[][];
+    }
+  ) =>
+    requestJson<Record<string, unknown>>(
+      `/api/agent/runs/${encodeURIComponent(runId)}/approval`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  cancelAgentRun: (runId: string) =>
+    requestJson<{ ok: boolean; runId: string }>(
+      `/api/agent/runs/${encodeURIComponent(runId)}/cancel`,
+      {
+        method: 'POST',
+      }
+    ),
 
   // Archive
   restoreArchivedRepo: (repoId: string) =>
