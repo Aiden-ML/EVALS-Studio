@@ -134,7 +134,7 @@ def _normalize_docker_command(command: list[str]) -> list[str]:
     if not command:
         return []
     cmd = list(command)
-    exe_name = Path(cmd[0]).name.lower()
+    exe_name = cmd[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
     if exe_name in ("python", "python3", "python.exe", "python3.exe", "pythonw.exe") or exe_name.startswith("python3."):
         cmd[0] = "python"
     elif exe_name in ("npm", "npm.cmd", "npm.exe"):
