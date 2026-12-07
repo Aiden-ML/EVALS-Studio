@@ -43,6 +43,14 @@ def _detect_regression_command(workdir: Path) -> tuple[list[str], Path, str] | N
     return None
 
 
+def _default_docker_image(framework: str) -> str:
+    if framework == "npm-test":
+        return "node:20-slim"
+    if framework == "go-test":
+        return "golang:1.22"
+    return "python:3.12-slim"
+
+
 class RegressionSuiteCapability(BaseCapability):
     meta = CapabilityMeta(
         id="cap-regression",
@@ -105,14 +113,65 @@ class RegressionSuiteCapability(BaseCapability):
                 )
 
             cmd, run_cwd, framework = detected
-            logs.append(f"Detected native framework `{framework}`; executing in isolated workdir")
+            prefer_docker = bool(ctx.extra_params.get("prefer_docker", False))
+            docker_image = str(ctx.extra_params.get("docker_image") or _default_docker_image(framework))
+            network_disabled = bool(ctx.extra_params.get("network_disabled", True))
+            logs.append(
+                f"Detected native framework `{framework}`; executing in isolated workdir"
+                + (f" (prefer_docker=True, image={docker_image})" if prefer_docker else "")
+            )
             exec_res = await run_in_sandbox(
                 cmd,
                 run_cwd,
+                image=docker_image,
                 timeout_sec=float(ctx.extra_params.get("timeout_sec", 90.0)),
-                prefer_docker=bool(ctx.extra_params.get("prefer_docker", False)),
+                network_disabled=network_disabled,
+                prefer_docker=prefer_docker,
             )
             logs.append(f"Runner mode={exec_res.mode}, exit_code={exec_res.exit_code}, duration={exec_res.duration_ms}ms")
+
+            combined_output = (exec_res.stdout + "\n" + exec_res.stderr).strip()
+            env_error_markers = (
+                "No module named pytest",
+                "executable file not found",
+                "Unable to find image",
+                "pull access denied",
+            )
+            is_docker_env_error = (
+                exec_res.mode == "docker"
+                and not exec_res.ok
+                and any(marker in combined_output for marker in env_error_markers)
+            )
+            if is_docker_env_error:
+                return CapabilityResult(
+                    capability_id=self.meta.id,
+                    capability_name=self.meta.name,
+                    status="ERROR",
+                    summary=f"Docker 沙箱镜像 `{docker_image}` 缺少 `{framework}` 运行环境，无法完成存量回归测试。",
+                    metrics={
+                        "executed": False,
+                        "framework": framework,
+                        "exit_code": exec_res.exit_code,
+                        "runner_mode": exec_res.mode,
+                        "docker_image": docker_image,
+                        "worktree_isolated": ok,
+                    },
+                    findings=[
+                        Finding(
+                            id="reg-docker-env-err",
+                            capability_id=self.meta.id,
+                            severity="P0",
+                            file_path=f"(docker:{docker_image})",
+                            title=f"Docker 沙箱镜像缺少 `{framework}` 运行器",
+                            description=f"容器 `{docker_image}` 无法启动 `{framework}` 测试套件（已按 fail-closed 拦截，未伪报通过）。",
+                            evidence=combined_output[:1200],
+                            suggestion="请在 extraParams.docker_image 指定预装项目测试依赖的镜像，或关闭 prefer_docker 改用本地隔离环境。",
+                            consensus="VERIFIED",
+                        )
+                    ],
+                    logs=logs,
+                    raw_output=combined_output[:6000],
+                )
 
             findings: list[Finding] = []
             if not exec_res.ok:
@@ -124,30 +183,34 @@ class RegressionSuiteCapability(BaseCapability):
                         file_path=f"({framework})",
                         title=f"存量回归测试套件失败（exit={exec_res.exit_code}）",
                         description="本次变更导致仓库原有自动化测试未通过。",
-                        evidence=(exec_res.stdout + "\n" + exec_res.stderr).strip()[:1200],
+                        evidence=combined_output[:1200],
                         suggestion="根据失败断言定位回归破坏点并修复。",
                         consensus="VERIFIED",
                     )
                 )
+
+            metrics_out = {
+                "executed": True,
+                "framework": framework,
+                "exit_code": exec_res.exit_code,
+                "runner_mode": exec_res.mode,
+                "worktree_isolated": ok,
+            }
+            if exec_res.mode == "docker":
+                metrics_out["docker_image"] = docker_image
 
             return CapabilityResult(
                 capability_id=self.meta.id,
                 capability_name=self.meta.name,
                 status="PASS" if exec_res.ok else "BLOCK",
                 summary=(
-                    f"存量测试套件（{framework}）在隔离环境运行"
+                    f"存量测试套件（{framework}）在{'Docker 沙箱' if exec_res.mode == 'docker' else '隔离环境'}运行"
                     f"{'全部通过' if exec_res.ok else f'失败（退出码 {exec_res.exit_code}）'}（耗时 {exec_res.duration_ms}ms）。"
                 ),
-                metrics={
-                    "executed": True,
-                    "framework": framework,
-                    "exit_code": exec_res.exit_code,
-                    "runner_mode": exec_res.mode,
-                    "worktree_isolated": ok,
-                },
+                metrics=metrics_out,
                 findings=findings,
                 logs=logs,
-                raw_output=(exec_res.stdout + "\n" + exec_res.stderr)[:6000],
+                raw_output=combined_output[:6000],
             )
 
 

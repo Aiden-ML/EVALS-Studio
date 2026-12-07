@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -128,6 +129,28 @@ async def _terminate_process_tree(proc: asyncio.subprocess.Process) -> None:
         await asyncio.wait_for(proc.wait(), timeout=2.0)
 
 
+def _normalize_docker_command(command: list[str]) -> list[str]:
+    """Translate host-specific executable paths into container-native binaries for Linux Docker sandboxes."""
+    if not command:
+        return []
+    cmd = list(command)
+    exe_name = Path(cmd[0]).name.lower()
+    if exe_name in ("python", "python3", "python.exe", "python3.exe", "pythonw.exe") or exe_name.startswith("python3."):
+        cmd[0] = "python"
+    elif exe_name in ("npm", "npm.cmd", "npm.exe"):
+        cmd[0] = "npm"
+    elif exe_name in ("go", "go.exe"):
+        cmd[0] = "go"
+    elif exe_name in ("pytest", "pytest.exe"):
+        cmd[0] = "pytest"
+
+    # Disable pytest cacheprovider under read-only `/workspace:ro` mount
+    is_pytest = cmd[0] == "pytest" or (len(cmd) >= 3 and cmd[0] == "python" and cmd[1] == "-m" and cmd[2] == "pytest")
+    if is_pytest and "no:cacheprovider" not in cmd:
+        cmd.extend(["-p", "no:cacheprovider"])
+    return cmd
+
+
 async def run_in_sandbox(
     command: list[str],
     workdir: Path,
@@ -148,7 +171,8 @@ async def run_in_sandbox(
     use_docker = prefer_docker and is_docker_available()
 
     if use_docker:
-        container_name = f"evals-sbx-{int(time.time() * 1000)}"
+        container_name = f"evals-sbx-{int(time.time() * 1000)}-{uuid.uuid4().hex[:6]}"
+        container_command = _normalize_docker_command(command)
         docker_cmd = [
             "docker",
             "run",
@@ -159,6 +183,10 @@ async def run_in_sandbox(
             memory_limit,
             "--cpus",
             cpu_limit,
+            "-e",
+            "PYTHONDONTWRITEBYTECODE=1",
+            "-e",
+            "HOME=/tmp",
             "-v",
             f"{workdir.resolve()}:/workspace:ro",
             "-w",
@@ -167,7 +195,7 @@ async def run_in_sandbox(
         if network_disabled:
             docker_cmd.extend(["--network", "none"])
         docker_cmd.append(image)
-        docker_cmd.extend(command)
+        docker_cmd.extend(container_command)
 
         proc = await asyncio.create_subprocess_exec(
             *docker_cmd,
@@ -187,15 +215,13 @@ async def run_in_sandbox(
             )
         except asyncio.CancelledError:
             with suppress(Exception):
-                proc.kill()
-            with suppress(Exception):
-                subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, timeout=5)
+                subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, timeout=5, check=False)
+            await _terminate_process_tree(proc)
             raise
         except TimeoutError:
             with suppress(Exception):
-                proc.kill()
-            with suppress(Exception):
-                subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, timeout=5)
+                subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, timeout=5, check=False)
+            await _terminate_process_tree(proc)
             elapsed = int((time.perf_counter() - t0) * 1000)
             return CommandExecResult(
                 ok=False,

@@ -955,3 +955,63 @@ async def test_mixed_lint_pass_and_regression_skipped_never_shows_pass_across_al
         assert card["verdict"] == "WARN 关注", f"{tpl_id}: report card must not show PASS"
         assert "未执行项：存量测试沙箱回归" in card["summary"]
 
+
+@pytest.mark.asyncio
+async def test_docker_sandbox_command_normalization_and_missing_runner_fail_closed(
+    client: TestClient,
+    sample_local_git_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Docker sandbox must translate Windows host binaries to Linux container binaries and fail closed if image lacks pytest."""
+    from app.services.sandbox_service import CommandExecResult, _normalize_docker_command
+
+    assert _normalize_docker_command(
+        [r"C:\Users\dev\.venv\Scripts\python.exe", "-m", "pytest", "-q"]
+    ) == ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+    assert _normalize_docker_command([r"C:\Program Files\nodejs\npm.CMD", "test"]) == ["npm", "test"]
+    assert _normalize_docker_command(["go.exe", "test", "./..."]) == ["go", "test", "./..."]
+
+    # Add a Python test file so cap-regression detects pytest
+    (sample_local_git_repo / "tests").mkdir(exist_ok=True)
+    (sample_local_git_repo / "tests" / "test_smoke.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+    g = GitRepo(sample_local_git_repo)
+    author = Actor("Dev", "dev@example.com")
+    g.index.add(["tests/test_smoke.py"])
+    sha = g.index.commit("test: add smoke", author=author, committer=author).hexsha[:7]
+    g.close()
+
+    repo = client.post(
+        "/api/repos",
+        json={"name": "docker-unit-check", "type": "Local Git", "address": str(sample_local_git_repo)},
+    ).json()["repo"]
+
+    seen_calls: list[dict] = []
+
+    async def _fake_docker_missing_pytest(command, workdir, **kwargs):
+        seen_calls.append({"command": command, "image": kwargs.get("image"), "prefer_docker": kwargs.get("prefer_docker")})
+        return CommandExecResult(
+            ok=False,
+            exit_code=1,
+            stdout="",
+            stderr="/usr/local/bin/python: No module named pytest",
+            duration_ms=120,
+            mode="docker",
+        )
+
+    monkeypatch.setattr("app.capabilities.acceptance_caps.run_in_sandbox", _fake_docker_missing_pytest)
+
+    r = client.post(
+        "/api/capabilities/cap-regression/run",
+        json={
+            "repoId": repo["id"],
+            "commitSha": sha,
+            "extraParams": {"prefer_docker": True, "docker_image": "python:3.12-slim"},
+        },
+    ).json()["result"]
+    assert r["status"] == "ERROR"
+    assert r["metrics"]["executed"] is False
+    assert r["metrics"]["runner_mode"] == "docker"
+    assert r["metrics"]["docker_image"] == "python:3.12-slim"
+    assert seen_calls and seen_calls[0]["image"] == "python:3.12-slim" and seen_calls[0]["prefer_docker"] is True
+
+
