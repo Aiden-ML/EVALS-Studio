@@ -1,9 +1,12 @@
 """Category 3 capabilities: HTTP+SQL persistence checks, multi-step business scenarios, and concurrency probes."""
 
+import asyncio
 import json
 from typing import Any
 
-from ..core.guardrails import safe_truncate
+import httpx
+
+from ..core.guardrails import safe_truncate, validate_outbound_url
 from ..engines.perf_engine import run_http_perf_baseline
 from ..engines.suite_runner_engine import get_runner_binary, run_yaml_integration_suite
 from ..services.llm_service import chat_completion, extract_json_block
@@ -244,6 +247,92 @@ class ConcurrencyIdempotencyCapability(BaseCapability):
 
     async def execute(self, ctx: EvalContext) -> CapabilityResult:
         logs = ["Analyzing concurrency race conditions, lock ordering, and idempotency guards"]
+        findings: list[Finding] = []
+        probe_metrics: dict[str, Any] = {}
+
+        # 1. Live concurrent HTTP burst probe when `extra_params.concurrency_target` is provided
+        target_cfg = ctx.extra_params.get("concurrency_target")
+        if isinstance(target_cfg, dict) and target_cfg.get("url"):
+            try:
+                probe_url = validate_outbound_url(str(target_cfg["url"]))
+            except ValueError as exc:
+                return CapabilityResult(
+                    capability_id=self.meta.id,
+                    capability_name=self.meta.name,
+                    status="BLOCK",
+                    summary=f"并发探针目标地址被安全护栏拦截：{exc}",
+                    logs=logs + [str(exc)],
+                )
+            method = str(target_cfg.get("method") or "POST").upper()
+            workers = max(2, min(50, int(target_cfg.get("workers") or 10)))
+            expect_max_success = int(target_cfg.get("expect_max_success") or 1)
+            payload_json = target_cfg.get("json")
+            headers = target_cfg.get("headers") if isinstance(target_cfg.get("headers"), dict) else {}
+
+            async def _fire(client: httpx.AsyncClient) -> int:
+                try:
+                    resp = await client.request(method, probe_url, json=payload_json, headers=headers)
+                    return resp.status_code
+                except Exception:
+                    return 0
+
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                statuses = await asyncio.gather(*[_fire(client) for _ in range(workers)])
+            success_count = sum(1 for code in statuses if 200 <= code < 300)
+            error_5xx = sum(1 for code in statuses if code >= 500)
+            probe_metrics = {
+                "workers": workers,
+                "success_2xx": success_count,
+                "error_5xx": error_5xx,
+                "expect_max_success": expect_max_success,
+            }
+            logs.append(
+                f"Live HTTP burst probe {method} {probe_url} (workers={workers}): "
+                f"2xx={success_count}, 5xx={error_5xx}, expect_max_success={expect_max_success}"
+            )
+            if success_count > expect_max_success:
+                findings.append(
+                    Finding(
+                        id="conc-live-race",
+                        capability_id=self.meta.id,
+                        severity="P0",
+                        file_path=probe_url,
+                        title=f"检测到真实并发竞态/幂等失效（{workers} 并发下 {success_count} 次成功，上限 {expect_max_success}）",
+                        description="高并发同时触发状态扣减或非幂等写操作，缺少数据库行锁、乐观锁版本号或幂等键约束。",
+                        evidence=f"status_codes={statuses}",
+                        suggestion="对共享库存/余额扣减使用原子条件更新（UPDATE ... WHERE stock >= 1）或唯一幂等键约束。",
+                        consensus="VERIFIED",
+                    )
+                )
+            elif error_5xx > 0:
+                findings.append(
+                    Finding(
+                        id="conc-live-5xx",
+                        capability_id=self.meta.id,
+                        severity="P1",
+                        file_path=probe_url,
+                        title=f"并发冲击触发 {error_5xx} 次服务端 5xx 异常",
+                        description="并发请求下出现未捕获锁冲突或连接池异常。",
+                        evidence=f"status_codes={statuses}",
+                        suggestion="补充并发异常兜底、重试退避或连接池上限保护。",
+                        consensus="VERIFIED",
+                    )
+                )
+            if not ctx.diff_text.strip():
+                status = "BLOCK" if any(f.severity == "P0" for f in findings) else ("WARN" if findings else "PASS")
+                return CapabilityResult(
+                    capability_id=self.meta.id,
+                    capability_name=self.meta.name,
+                    status=status,  # type: ignore[arg-type]
+                    summary=(
+                        f"并发竞态实测完成（{workers} 并发）：2xx 成功 {success_count} 次（允许上限 {expect_max_success}），"
+                        f"检出 {len(findings)} 项实证缺陷。"
+                    ),
+                    metrics={"concurrency_risks": len(findings), **probe_metrics},
+                    findings=findings,
+                    logs=logs,
+                )
+
         prompt = (
             "You are a Distributed Systems & Concurrency QA Engineer.\n"
             "Inspect the diff for race conditions (TOCTOU), deadlock lock-ordering conflicts, missing idempotency keys, "
@@ -274,7 +363,6 @@ class ConcurrencyIdempotencyCapability(BaseCapability):
             )
 
         parsed = extract_json_block(res["content"]) or {}
-        findings: list[Finding] = []
         for idx, it in enumerate(parsed.get("findings") or []):
             if not isinstance(it, dict):
                 continue
@@ -301,7 +389,7 @@ class ConcurrencyIdempotencyCapability(BaseCapability):
             capability_name=self.meta.name,
             status=status,  # type: ignore[arg-type]
             summary=str(parsed.get("summary") or f"并发与幂等性审查完成，识别 {len(findings)} 处竞态隐患。"),
-            metrics={"concurrency_risks": len(findings)},
+            metrics={"concurrency_risks": len(findings), **probe_metrics},
             findings=findings,
             logs=logs,
         )

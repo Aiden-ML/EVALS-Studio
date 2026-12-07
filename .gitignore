@@ -18,6 +18,9 @@ backend/.env
 backend/bin/
 backend/data/
 backend/workspaces/
+benchmarks/cache/
+benchmarks/results/*.jsonl
+benchmarks/results/track*_summary.json
 *.db
 *.sqlite
 *.sqlite3
