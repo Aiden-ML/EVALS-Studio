@@ -84,6 +84,7 @@ npm run dev
 - [**后端 REST & SSE API 参考**](docs/api-reference.md) — 全量接口清单、SSE 事件协议与鉴权方式
 - [**安全规范与隐私设计**](docs/security.md) — 可选 API Token、路径穿越/SSRF 防护、密钥脱敏与字体合规说明
 - [**开发者贡献与维护指南**](docs/development.md) — 目录规范、扩展新能力插件与 `.skills/`、测试与 CI 流程
+- [**实测基准报告**](docs/benchmarks.md) — 基于 OWASP、VAmPI、HaluEval、BFCL、InjecAgent 的可复现定量实测数据（含 95% CI 与消融实验）
 - [**示例演示素材集**](examples/README.md) — OpenAPI 契约、集成测试套件、需求文档 PRD 与 AI 评测样本
 
 ---

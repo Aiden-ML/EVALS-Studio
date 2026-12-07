@@ -12,6 +12,7 @@
 | [后端 REST & SSE API 参考](./api-reference.md) | 集成方 / 开发者 | 全量 REST 端点、实时 SSE 推流协议、鉴权方式与错误码规范 |
 | [安全规范与合规说明](./security.md) | 安全团队 / 运维 | API Token 防裸奔、SSRF 与报告目录防护、密钥脱敏、工作树隔离与字体开源合规 |
 | [开发者贡献与维护指南](./development.md) | 贡献者 / 维护者 | 仓库目录规范、新增能力插件指南、内置 `.skills/` 规范、测试与 CI 流程 |
+| [实测基准报告](./benchmarks.md) | 所有用户 / 评审者 | 基于 OWASP、VAmPI、HaluEval、BFCL、InjecAgent 的外部客观基准、消融与误差分析 |
 
 ## 推荐阅读路径
 
