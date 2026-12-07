@@ -10,6 +10,7 @@ Performs zero-LLM deterministic extraction of explicit user directives:
 - Deterministic evaluation-intent classification -> tells Completion Verifier whether `run_eval_pipeline` is mandatory
 """
 
+import contextlib
 import json
 import re
 from dataclasses import dataclass, field
@@ -194,10 +195,8 @@ def parse_agent_request(
             matched_skill_names.append(str(sk.get("name") or sk_id))
             p = sk.get("path")
             if p and Path(p).exists():
-                try:
+                with contextlib.suppress(OSError):
                     skills_instructions.append(Path(p).read_text(encoding="utf-8", errors="ignore")[:3000])
-                except Exception:
-                    pass
     if matched_skill_names:
         notes.append(f"装载附加 Skill 规范：{', '.join('/' + n for n in matched_skill_names)}")
 

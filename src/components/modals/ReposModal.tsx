@@ -23,7 +23,7 @@ import {
   PushCollapse,
 } from '../ui/MemphisPrimitives';
 
-/** Interactive SVG Git Branch Topology (Strictly shown ONLY in Repo Management per user spec!) */
+/** Interactive SVG Git Branch Topology rendered inside the Repository Management modal. */
 const GitTopologyGraph: React.FC<{
   repo: RepoItem;
   activeBranch: string;
@@ -432,7 +432,7 @@ export const ReposModal: React.FC<{ onToast: (msg: string) => void }> = ({ onToa
   );
 };
 
-/** 弹窗 06 - 自主评测独立提交记录选择弹窗 (GitHub 紧凑时间轴风) */
+/** Commit picker modal for selecting a target Git snapshot in autonomous evaluation mode. */
 export const CommitPickerModal: React.FC<{ onToast: (msg: string) => void }> = ({ onToast }) => {
   const activeModal = useEvalsStore((s) => s.activeModal);
   const closeModal = useEvalsStore((s) => s.closeModal);

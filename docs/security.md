@@ -26,7 +26,7 @@ EVALS-Studio 默认面向本地研发环境，同时内置了面向团队局域�
 | **报告目录防穿越** | `core/guardrails.py` (`validate_report_dir`) | 拒绝含 `..` 穿越段、空字节及受保护系统目录（`/etc`、`/usr`、`C:\Windows`、`C:\Program Files` 等） |
 | **只读文件防越权** | `engines/agent_loop_engine.py` (`read_repo_file`) | 严格使用 `Path.resolve().is_relative_to(repo_root)` 限制 Agent 只读访问当前仓库内部文件 |
 | **跨仓附件隔离** | `routers/capabilities.py`、`core/agent_router.py` | 加载上传文档正文时强制按 `repo_id` 过滤，杜绝跨项目 IDOR 越权读取 |
-| **出站 SSRF 防护** | `core/guardrails.py` (`validate_outbound_url`) | 性能压测与契约 Fuzz 仅允许 `http://` / `https://`，显式拦截 `file://` 及云元数据地址（`169.254.169.254`、`metadata.google.internal` 等） |
+| **出站 SSRF 防护** | `core/guardrails.py` (`validate_outbound_url`) | 自定义模型网关 `baseUrl`、性能压测与契约 Fuzz 均仅允许 `http://` / `https://`，显式拦截 `file://` 及云元数据地址（`169.254.169.254`、`metadata.google.internal` 等） |
 | **代码回归隔离** | `services/sandbox_service.py` | 存量测试在临时只读 `git worktree` 中运行，退出时自动强制清理，零污染用户工作区 |
 | **防失败放行（Fail-Closed）** | `capabilities/ai_eval_caps.py`、`engines/agent_loop_engine.py` | 裁判返回畸形 JSON 时报 `ERROR` 绝不给默认高分；Agent 评测意图下未调用评测工具禁止结束 |
 

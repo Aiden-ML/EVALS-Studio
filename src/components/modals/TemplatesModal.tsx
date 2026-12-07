@@ -271,7 +271,7 @@ export const TemplatesModal: React.FC<{ onToast: (msg: string) => void }> = ({ o
         <ModalCloseButton onClick={closeModal} />
       </div>
 
-      {/* ==================== TAB 1: EVAL TEMPLATES (弹窗 01) ==================== */}
+      {/* ==================== TAB 1: EVAL TEMPLATES ==================== */}
       {modalSubTab === 'eval' && evalDraft && (
         <div className="flex-1 overflow-hidden">
           <PanelGroup direction="horizontal" autoSaveId="evals-tpl-eval-h" className="h-full">
@@ -555,7 +555,7 @@ export const TemplatesModal: React.FC<{ onToast: (msg: string) => void }> = ({ o
         </div>
       )}
 
-      {/* ==================== TAB 2: WYSIWYG REPORT TEMPLATES (弹窗 02) ==================== */}
+      {/* ==================== TAB 2: WYSIWYG REPORT TEMPLATES ==================== */}
       {modalSubTab === 'report' && reportDraft && (
         <div className="flex-1 overflow-hidden">
           <PanelGroup direction="horizontal" autoSaveId="evals-tpl-report-h" className="h-full">

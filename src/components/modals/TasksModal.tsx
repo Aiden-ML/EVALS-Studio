@@ -545,7 +545,7 @@ export const TasksModal: React.FC<{ onToast: (msg: string) => void }> = ({ onToa
                         </span>
                       </div>
 
-                      {/* Strictly Read-Only Segmented Progress Bar (no click interaction per user spec!) */}
+                      {/* Read-Only Segmented Progress Bar */}
                       <SegmentedPixelProgress states={activeTask.cardStates} />
                     </div>
 
@@ -637,12 +637,12 @@ export const TasksModal: React.FC<{ onToast: (msg: string) => void }> = ({ onToa
                   </div>
                 )}
 
-                {/* -------- Sub-Tab 2: 报告预览 (Pure Read-Only MD + Top-Left Fullscreen + Top-Right Export MD!) -------- */}
+                {/* -------- Sub-Tab 2: Report Preview (Read-Only Markdown + Fullscreen + Export) -------- */}
                 {detailTab === 'report' && (
                   <div className="flex-1 flex flex-col overflow-hidden p-5">
                     <div className="flex-1 bg-white border-2 border-ink rounded-[14px] shadow-memphis-sm flex flex-col overflow-hidden">
                       <div className="h-[44px] px-4 bg-canvas border-b border-borderLight flex items-center justify-between shrink-0">
-                        {/* Top-Left Fullscreen Button (exact user spec!) */}
+                        {/* Top-Left Fullscreen Toggle */}
                         <div className="flex items-center gap-2">
                           <MemphisButton
                             variant="white"

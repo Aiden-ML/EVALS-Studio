@@ -250,7 +250,7 @@ def test_all_18_capabilities_callable_with_mocked_llm(client: TestClient, monkey
 
 
 def test_ai_judge_refuses_fail_open_and_report_fallback(client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    async def _garbled(**kwargs):
+    async def _garbled(**_kwargs):
         return {"ok": True, "content": "invalid output", "reasoning": "", "latencyMs": 5, "usage": {}, "model": "m1", "error": None}
 
     monkeypatch.setattr("app.capabilities.ai_eval_caps.chat_completion", _garbled)

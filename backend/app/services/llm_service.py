@@ -7,7 +7,7 @@ from typing import Any
 import httpx
 
 from ..config import settings
-from ..core.guardrails import redact_secrets
+from ..core.guardrails import redact_secrets, validate_outbound_url
 
 PROVIDER_DEFAULT_BASE_URLS: dict[str, str] = {
     "deepseek": "https://api.deepseek.com/v1",
@@ -55,7 +55,7 @@ def normalize_base_url(provider: str, base_url: str | None) -> str:
         if raw.endswith(suffix):
             raw = raw[: -len(suffix)].rstrip("/")
             break
-    return raw
+    return validate_outbound_url(raw)
 
 
 def resolve_effective_api_key(provider: str, explicit_key: str | None) -> str:

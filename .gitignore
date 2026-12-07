@@ -3,13 +3,14 @@ node_modules/
 dist/
 .vite/
 *.tsbuildinfo
-*.tsbuildinfo
 
 # Python & uv
 backend/.venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.ruff_cache/
+.deepeval/
 
 # Local secrets & runtime data (NEVER commit API keys or local DB!)
 .env

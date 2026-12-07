@@ -10,6 +10,7 @@ Executes dynamic multi-layer evaluation pipelines:
 """
 
 import asyncio
+import contextlib
 import json
 import time
 import uuid
@@ -454,10 +455,8 @@ async def _build_eval_context(
     for sk in scan_skills():
         p = sk.get("path")
         if p and Path(p).exists():
-            try:
+            with contextlib.suppress(OSError):
                 skills_instructions.append(Path(p).read_text(encoding="utf-8", errors="ignore")[:2500])
-            except Exception:
-                pass
 
     primary_ep = _resolve_model(db, run_cfg.get("primary_model"))
     cand_eps = [_resolve_model(db, name) for name in (run_cfg.get("candidate_models") or [])]

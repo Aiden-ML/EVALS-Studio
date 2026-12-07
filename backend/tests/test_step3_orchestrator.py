@@ -32,7 +32,7 @@ async def test_serial_layers_true_parallel_execution_and_finding_handoff(
     execution_order: list[str] = []
     received_prior_ids: list[str] = []
 
-    async def _fake_exec(cap_id: str, ctx: EvalContext, *, timeout_sec: float = 120.0) -> CapabilityResult:
+    async def _fake_exec(cap_id: str, ctx: EvalContext, **_kwargs) -> CapabilityResult:
         execution_order.append(f"start:{cap_id}")
         if cap_id in {"cap-lint", "cap-sca"}:
             await asyncio.sleep(0.18)
@@ -111,7 +111,7 @@ async def test_fail_fast_circuit_breaker_and_checkpoint_resume(
 
     calls: list[str] = []
 
-    async def _blocking_exec(cap_id: str, ctx: EvalContext, *, timeout_sec: float = 120.0) -> CapabilityResult:
+    async def _blocking_exec(cap_id: str, *_args, **_kwargs) -> CapabilityResult:
         calls.append(cap_id)
         if cap_id == "cap-lint":
             return CapabilityResult(
@@ -177,7 +177,7 @@ def test_tasks_rest_api_sse_stream_and_delete(
 ):
     seen_diffs: list[str] = []
 
-    async def _fast_exec(cap_id: str, ctx: EvalContext, *, timeout_sec: float = 120.0) -> CapabilityResult:
+    async def _fast_exec(cap_id: str, ctx: EvalContext, **_kwargs) -> CapabilityResult:
         seen_diffs.append(ctx.diff_text)
         await asyncio.sleep(0.02)
         return CapabilityResult(
@@ -299,7 +299,7 @@ async def test_fail_fast_disabled_runs_downstream_stage_despite_blocker(
 
     executed: list[str] = []
 
-    async def _exec(cap_id: str, ctx: EvalContext, *, timeout_sec: float = 120.0) -> CapabilityResult:
+    async def _exec(cap_id: str, *_args, **_kwargs) -> CapabilityResult:
         executed.append(cap_id)
         if cap_id == "cap-lint":
             return CapabilityResult(
@@ -345,7 +345,7 @@ def test_rest_midflight_cancel_and_resume_to_completion(
 ):
     slow_first_run = {"enabled": True}
 
-    async def _cancellable_exec(cap_id: str, ctx: EvalContext, *, timeout_sec: float = 120.0) -> CapabilityResult:
+    async def _cancellable_exec(cap_id: str, *_args, **_kwargs) -> CapabilityResult:
         if slow_first_run["enabled"]:
             await asyncio.sleep(5.0)
         return CapabilityResult(

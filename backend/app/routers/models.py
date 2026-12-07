@@ -44,11 +44,14 @@ async def fetch_models(body: ModelFetchIn, db: Session = Depends(get_db)):
             if not effective_base:
                 effective_base = existing.base_url
 
-    models, resolved_base, source, message = await fetch_remote_models(
-        provider=body.provider,
-        api_key=effective_key,
-        base_url=effective_base,
-    )
+    try:
+        models, resolved_base, source, message = await fetch_remote_models(
+            provider=body.provider,
+            api_key=effective_key,
+            base_url=effective_base,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return ModelFetchOut(
         models=models,
         resolvedBaseUrl=resolved_base,
@@ -63,7 +66,10 @@ def add_models_batch(body: ModelBatchCreateIn, db: Session = Depends(get_db)):
     results: list[ModelConfigDB] = []
 
     for idx, item in enumerate(body.items):
-        resolved_base = normalize_base_url(item.provider, item.baseUrl)
+        try:
+            resolved_base = normalize_base_url(item.provider, item.baseUrl)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         existing = (
             db.query(ModelConfigDB)
             .filter(ModelConfigDB.provider == item.provider, ModelConfigDB.name == item.name)
@@ -126,12 +132,15 @@ async def test_model(model_id: str, db: Session = Depends(get_db)):
     row = db.get(ModelConfigDB, model_id)
     if not row:
         raise HTTPException(status_code=404, detail="模型不存在")
-    res = await test_model_connection(
-        model_name=row.name,
-        provider=row.provider,
-        api_key=row.api_key,
-        base_url=row.base_url,
-    )
+    try:
+        res = await test_model_connection(
+            model_name=row.name,
+            provider=row.provider,
+            api_key=row.api_key,
+            base_url=row.base_url,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return ModelTestOut(**res)
 
 

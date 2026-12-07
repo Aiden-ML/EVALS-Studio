@@ -51,13 +51,31 @@ export interface RepoMutationResult {
   warning?: string | null;
 }
 
+function getOptionalApiToken(): string {
+  try {
+    const ls = typeof window !== 'undefined' ? window.localStorage.getItem('evals_api_token') : '';
+    if (ls && ls.trim()) return ls.trim();
+  } catch {
+    // ignore storage restrictions
+  }
+  const envToken = (import.meta as unknown as { env?: Record<string, string | undefined> }).env
+    ?.VITE_EVALS_API_TOKEN;
+  return (envToken || '').trim();
+}
+
+function getAuthHeaders(): Record<string, string> {
+  const token = getOptionalApiToken();
+  return token ? { 'X-API-Key': token } : {};
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(url, {
+    ...init,
     headers: {
       'Content-Type': 'application/json',
+      ...getAuthHeaders(),
       ...(init?.headers || {}),
     },
-    ...init,
   });
   if (!resp.ok) {
     let detail = `HTTP ${resp.status}`;
@@ -235,6 +253,7 @@ export const api = {
     form.append('file', file);
     const resp = await fetch('/api/attachments', {
       method: 'POST',
+      headers: getAuthHeaders(),
       body: form,
     });
     if (!resp.ok) {
@@ -285,8 +304,11 @@ export const api = {
       method: 'DELETE',
     }),
 
-  getTaskStreamUrl: (taskId: string) =>
-    `/api/tasks/${encodeURIComponent(taskId)}/stream`,
+  getTaskStreamUrl: (taskId: string) => {
+    const base = `/api/tasks/${encodeURIComponent(taskId)}/stream`;
+    const token = getOptionalApiToken();
+    return token ? `${base}?token=${encodeURIComponent(token)}` : base;
+  },
 
   // Agent Chat Real SSE Stream
   streamAgentChat: async (
@@ -305,7 +327,7 @@ export const api = {
   ): Promise<void> => {
     const resp = await fetch('/api/agent/chat/stream', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify(payload),
       signal,
     });

@@ -6,7 +6,7 @@ import sqlite3
 import subprocess
 import tempfile
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -67,10 +67,8 @@ async def checkout_readonly_worktree(repo_path: str | None, commit_sha: str | No
         yield tmp_dir, worktree_created
     finally:
         if worktree_created and git_repo is not None:
-            try:
+            with suppress(Exception):
                 git_repo.git.worktree("remove", "--force", str(tmp_dir))
-            except Exception:
-                pass
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
@@ -132,10 +130,8 @@ async def run_in_sandbox(
                 mode="docker",
             )
         except TimeoutError:
-            try:
+            with suppress(Exception):
                 subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, timeout=5)
-            except Exception:
-                pass
             elapsed = int((time.perf_counter() - t0) * 1000)
             return CommandExecResult(
                 ok=False,

@@ -333,9 +333,8 @@ export const PixelResizeHandle: React.FC<{
 };
 
 /**
- * Read-Only Segmented Pixel Progress Bar
- * Supports 'status3' (Green = done, Yellow = running, White = pending — exact match to 弹窗 03!)
- * or 'agent' (Teal + Pink blocks — exact match to Agent Stage card!)
+ * Read-Only Segmented Pixel Progress Bar.
+ * Supports task statuses (done = green, running = yellow, pending = white) and agent stage accents.
  */
 export const SegmentedPixelProgress: React.FC<{
   states: ('done' | 'running' | 'pending' | 'pink')[];
