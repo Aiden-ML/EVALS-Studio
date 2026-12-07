@@ -118,7 +118,7 @@ def validate_report_dir(path_str: str) -> str:
     if ".." in parts:
         raise ValueError("安全拦截：报告目录不允许包含 '..' 路径穿越段")
 
-    normalized = Path(cleaned).expanduser().as_posix().lower().rstrip("/")
+    normalized = Path(cleaned).expanduser().as_posix().replace("\\", "/").lower().rstrip("/")
     for prefix in _FORBIDDEN_REPORT_PREFIXES:
         if normalized == prefix or normalized.startswith(prefix + "/"):
             raise ValueError(f"安全拦截：禁止将报告写入受保护系统目录 ({cleaned})")
