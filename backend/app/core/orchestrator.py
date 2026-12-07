@@ -215,9 +215,12 @@ def _aggregate_report_sections(results: list[CapabilityResult]) -> tuple[str, st
     summary_lines: list[str] = []
     has_block_or_error = False
     has_warn = False
+    non_skipped_count = 0
 
     for res in results:
         all_findings.extend(res.findings)
+        if res.status != "SKIPPED":
+            non_skipped_count += 1
         if res.status in {"BLOCK", "ERROR"}:
             has_block_or_error = True
         elif res.status == "WARN":
@@ -237,11 +240,20 @@ def _aggregate_report_sections(results: list[CapabilityResult]) -> tuple[str, st
             sugg = (f.suggestion or f.description or "-").replace("|", "/").replace("\n", " ")[:140]
             rows.append(f"| **{f.severity}** | `{f.capability_id}` | `{loc}` | {title} | {f.consensus} | {sugg} |")
         findings_md = "\n".join(rows)
+    elif not results or non_skipped_count == 0:
+        findings_md = "本次流水线所有检查项均被跳过（未产生有效核验结果），不能作为通过依据。"
     else:
         findings_md = "未检出需拦截的高危缺陷，各项核验指标正常。"
 
     sandbox_md = "\n".join(summary_lines) if summary_lines else "无执行阶段记录。"
-    overall_gate = "BLOCK" if has_block_or_error else ("WARN" if has_warn else "PASS")
+    if not results or non_skipped_count == 0:
+        overall_gate = "SKIPPED"
+    elif has_block_or_error:
+        overall_gate = "BLOCK"
+    elif has_warn:
+        overall_gate = "WARN"
+    else:
+        overall_gate = "PASS"
     return findings_md, sandbox_md, overall_gate
 
 
@@ -504,6 +516,19 @@ async def run_orchestrated_task(
         logs: list[dict[str, Any]] = json.loads(row.logs_json or "[]")
         checkpoint: dict[str, Any] = json.loads(row.checkpoint_json or "{}")
         save_dir = row.save_path or str(settings.default_report_dir)
+        if checkpoint.get("report_pending"):
+            # Re-resolve save_dir from latest repo/global settings on resume so a fixed report path takes effect.
+            latest_repo = db.get(RepoDB, row.repo_id) if row.repo_id else None
+            latest_setting = db.get(AppSettingDB, "default_report_dir")
+            refreshed_dir = (
+                (latest_repo.custom_report_dir if latest_repo and latest_repo.custom_report_dir else None)
+                or (latest_setting.value if latest_setting and latest_setting.value else None)
+                or str(settings.default_report_dir)
+            )
+            if refreshed_dir and refreshed_dir != save_dir:
+                save_dir = refreshed_dir
+                row.save_path = save_dir
+                db.commit()
         repo_name = row.repo_name
         branch = row.branch
         commit_sha = row.commit_sha
@@ -647,6 +672,9 @@ async def run_orchestrated_task(
 
             # Execute all capabilities in this layer truly concurrently
             gathered = await asyncio.gather(*[_run_one(cid, idx) for idx, cid in enumerate(cap_ids)])
+            if task_bus.is_cancelled(task_id):
+                cancelled = True
+                break
             layer_results.extend(gathered)
             all_results.extend(layer_results)
 
@@ -730,38 +758,86 @@ async def run_orchestrated_task(
             extra_event_payload={"taskId": task_id, "status": "异常", "error": str(exc)},
         )
 
-    # Final Report Synthesis & Persistence
+    if task_bus.is_cancelled(task_id):
+        cancelled = True
+
+    # Final Report Synthesis & Persistence (fully fault-isolated so tasks never stall in '运行中')
     findings_md, sandbox_md, overall_gate = _aggregate_report_sections(all_results)
     if cancelled:
         overall_gate = "CANCELLED"
     elif fail_fast_triggered:
         overall_gate = "BLOCK (Fail-Fast)"
 
-    db = session_factory()
+    report_md = ""
     try:
-        tpl = db.get(ReportTemplateDB, str(run_cfg.get("report_template_id") or "rtpl-1"))
-        template_md = (
-            tpl.markdown
-            if tpl
-            else "# 评测报告\n\n> 仓库：{{ repo_name }} · 分支：{{ branch }} · 提交：{{ commit_sha }}\n\n## 发现汇总\n\n{{ cross_review_findings }}\n\n## 执行摘要\n\n{{ sandbox_results }}\n\n结论：**{{ block_status }}**"
-        )
-    finally:
-        db.close()
+        db = session_factory()
+        try:
+            tpl = db.get(ReportTemplateDB, str(run_cfg.get("report_template_id") or "rtpl-1"))
+            template_md = (
+                tpl.markdown
+                if tpl
+                else "# 评测报告\n\n> 仓库：{{ repo_name }} · 分支：{{ branch }} · 提交：{{ commit_sha }}\n\n## 发现汇总\n\n{{ cross_review_findings }}\n\n## 执行摘要\n\n{{ sandbox_results }}\n\n结论：**{{ block_status }}**"
+            )
+        finally:
+            db.close()
 
-    report_md = render_report_markdown(
-        template_md,
-        {
-            "repo_name": repo_name,
-            "branch": branch,
-            "commit_sha": commit_sha or "HEAD",
-            "models": models_label,
-            "cross_review_findings": findings_md,
-            "sandbox_results": sandbox_md,
-            "block_status": overall_gate,
-        },
+        report_md = render_report_markdown(
+            template_md,
+            {
+                "repo_name": repo_name,
+                "branch": branch,
+                "commit_sha": commit_sha or "HEAD",
+                "models": models_label,
+                "cross_review_findings": findings_md,
+                "sandbox_results": sandbox_md,
+                "block_status": overall_gate,
+            },
+        )
+        saved_path = persist_report_file(report_md, save_dir, repo_name, commit_sha or "HEAD", task_id)
+    except Exception as exc:
+        checkpoint["report_pending"] = True
+        checkpoint["report_error"] = str(exc)
+        checkpoint["gate"] = overall_gate
+        logs.append(
+            {
+                "ts": _now_ts(),
+                "level": "ERR",
+                "stage": "System",
+                "text": f"报告写入失败（目标目录：{save_dir}）：{exc}。已完成阶段断点已保留，修复报告目录后可点击「断点续跑」重新落盘。",
+            }
+        )
+        return _persist_and_broadcast(
+            session_factory,
+            task_id,
+            stages=stages,
+            logs=logs,
+            checkpoint=checkpoint,
+            status="异常",
+            report_state="pending",
+            report_markdown=report_md or f"# 报告落盘失败\n\n- 目标目录：`{save_dir}`\n- 错误原因：`{exc}`\n",
+            event_type="task_completed",
+            extra_event_payload={
+                "taskId": task_id,
+                "status": "异常",
+                "gate": overall_gate,
+                "error": str(exc),
+            },
+        )
+
+    checkpoint.pop("report_pending", None)
+    checkpoint.pop("report_error", None)
+    checkpoint["gate"] = overall_gate
+
+    if task_bus.is_cancelled(task_id):
+        cancelled = True
+        overall_gate = "CANCELLED"
+        checkpoint["gate"] = overall_gate
+
+    final_status = (
+        "异常"
+        if (cancelled or overall_gate.startswith("BLOCK") or overall_gate == "SKIPPED")
+        else "已通过"
     )
-    saved_path = persist_report_file(report_md, save_dir, repo_name, commit_sha or "HEAD", task_id)
-    final_status = "异常" if (cancelled or overall_gate.startswith("BLOCK")) else "已通过"
     logs.append(
         {
             "ts": _now_ts(),

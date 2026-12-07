@@ -10,6 +10,7 @@ from ..engines.contract_fuzz_engine import (
     validate_openapi_document,
 )
 from ..services.llm_service import chat_completion, extract_json_block
+from ..services.sandbox_service import commit_scoped_scan_root
 from .base import BaseCapability, CapabilityMeta, CapabilityResult, EvalContext, Finding
 
 
@@ -240,24 +241,45 @@ class ContractImpactCapability(BaseCapability):
         spec_endpoints = 0
 
         if ctx.repo_type == "Local Git" and ctx.repo_address and Path(ctx.repo_address).exists():
-            spec_path = discover_openapi_spec(Path(ctx.repo_address))
-            if spec_path:
-                spec_info = validate_openapi_document(spec_path)
-                spec_endpoints = int(spec_info.get("endpoints", 0))
-                logs.append(f"Discovered OpenAPI spec: {spec_path.name} ({spec_endpoints} endpoints)")
-                if not spec_info.get("valid"):
-                    findings.append(
-                        Finding(
-                            id="contract-spec-1",
-                            capability_id=self.meta.id,
-                            severity="P1",
-                            file_path=spec_path.name,
-                            title="OpenAPI 契约文件结构非法",
-                            description=str(spec_info.get("error") or "缺少 openapi/swagger 根字段"),
-                            suggestion="修复 OpenAPI 文档语法确保与后端路由一致。",
-                            consensus="VERIFIED",
-                        )
+            async with commit_scoped_scan_root(ctx.repo_address, ctx.commit_sha) as (scan_root, ok, err_msg):
+                if not ok or scan_root is None:
+                    return CapabilityResult(
+                        capability_id=self.meta.id,
+                        capability_name=self.meta.name,
+                        status="ERROR",
+                        summary=err_msg or "指定提交工作树检出失败，拒绝回退扫描当前工作目录。",
+                        findings=[
+                            Finding(
+                                id="contract-checkout-err",
+                                capability_id=self.meta.id,
+                                severity="P0",
+                                file_path=ctx.repo_address,
+                                title=f"指定提交 `{ctx.commit_sha}` 检出失败",
+                                description=err_msg or "无法检出指定提交对应的契约文档快照。",
+                                suggestion="请确认 Commit SHA 有效后重新运行接口契约核验。",
+                                consensus="VERIFIED",
+                            )
+                        ],
+                        logs=logs + [err_msg or "Worktree checkout failed"],
                     )
+                spec_path = discover_openapi_spec(scan_root)
+                if spec_path:
+                    spec_info = validate_openapi_document(spec_path)
+                    spec_endpoints = int(spec_info.get("endpoints", 0))
+                    logs.append(f"Discovered OpenAPI spec: {spec_path.name} ({spec_endpoints} endpoints)")
+                    if not spec_info.get("valid"):
+                        findings.append(
+                            Finding(
+                                id="contract-spec-1",
+                                capability_id=self.meta.id,
+                                severity="P1",
+                                file_path=spec_path.name,
+                                title="OpenAPI 契约文件结构非法",
+                                description=str(spec_info.get("error") or "缺少 openapi/swagger 根字段"),
+                                suggestion="修复 OpenAPI 文档语法确保与后端路由一致。",
+                                consensus="VERIFIED",
+                            )
+                        )
 
         prompt = (
             "You are an API Architect performing Breaking-Change & Impact Radius analysis.\n"

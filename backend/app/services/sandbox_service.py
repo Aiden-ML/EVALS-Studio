@@ -56,22 +56,49 @@ async def checkout_readonly_worktree(repo_path: str | None, commit_sha: str | No
 
     try:
         if repo_path and Path(repo_path).exists():
-            try:
-                git_repo = GitRepo(repo_path, search_parent_directories=False)
-                target_ref = commit_sha or "HEAD"
-                # Verify commit exists before adding detached worktree
-                git_repo.commit(target_ref)
-                git_repo.git.worktree("add", "--detach", str(tmp_dir), target_ref)
-                worktree_created = True
-            except Exception:
-                # Fallback: work in empty isolated directory if repo has no commits yet
+            target_ref = (commit_sha or "HEAD").strip() or "HEAD"
+            if target_ref.startswith("-"):
                 worktree_created = False
+            else:
+                try:
+                    git_repo = GitRepo(repo_path, search_parent_directories=False)
+                    # Verify commit exists before adding detached worktree
+                    git_repo.commit(target_ref)
+                    git_repo.git.worktree("add", "--detach", str(tmp_dir), target_ref)
+                    worktree_created = True
+                except Exception:
+                    # Do NOT fall back to the live working tree; caller must decide whether to fail closed.
+                    worktree_created = False
         yield tmp_dir, worktree_created
     finally:
         if worktree_created and git_repo is not None:
             with suppress(Exception):
                 git_repo.git.worktree("remove", "--force", str(tmp_dir))
         shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+@asynccontextmanager
+async def commit_scoped_scan_root(repo_path: str | None, commit_sha: str | None):
+    """
+    Resolve the filesystem root to scan for a Local Git repository:
+    - If `commit_sha` is explicitly specified, check out an isolated readonly worktree at that exact commit
+      and fail closed (yields `(None, False, error)`) if checkout fails.
+    - If `commit_sha` is empty, scan the working directory directly.
+    """
+    if not repo_path or not Path(repo_path).exists():
+        yield None, False, "本地仓库目录不存在"
+        return
+
+    ref = (commit_sha or "").strip()
+    if not ref or not (Path(repo_path) / ".git").exists():
+        yield Path(repo_path), True, None
+        return
+
+    async with checkout_readonly_worktree(repo_path, ref) as (wt_dir, ok):
+        if not ok:
+            yield None, False, f"无法检出指定提交 `{ref}` 的只读工作树，已拒绝回退扫描当前工作目录。"
+            return
+        yield wt_dir, True, None
 
 
 async def run_in_sandbox(
@@ -131,7 +158,15 @@ async def run_in_sandbox(
                 duration_ms=elapsed,
                 mode="docker",
             )
+        except asyncio.CancelledError:
+            with suppress(Exception):
+                proc.kill()
+            with suppress(Exception):
+                subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, timeout=5)
+            raise
         except TimeoutError:
+            with suppress(Exception):
+                proc.kill()
             with suppress(Exception):
                 subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, timeout=5)
             elapsed = int((time.perf_counter() - t0) * 1000)
@@ -145,6 +180,7 @@ async def run_in_sandbox(
             )
 
     # Graceful local isolated fallback when Docker daemon is not running
+    proc: asyncio.subprocess.Process | None = None
     try:
         proc = await asyncio.create_subprocess_exec(
             *command,
@@ -159,6 +195,28 @@ async def run_in_sandbox(
             exit_code=int(proc.returncode or 0),
             stdout=stdout_b.decode("utf-8", errors="ignore")[:20000],
             stderr=stderr_b.decode("utf-8", errors="ignore")[:10000],
+            duration_ms=elapsed,
+            mode="local-isolated",
+        )
+    except asyncio.CancelledError:
+        if proc is not None and proc.returncode is None:
+            with suppress(Exception):
+                proc.kill()
+            with suppress(Exception):
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+        raise
+    except TimeoutError:
+        if proc is not None and proc.returncode is None:
+            with suppress(Exception):
+                proc.kill()
+            with suppress(Exception):
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+        elapsed = int((time.perf_counter() - t0) * 1000)
+        return CommandExecResult(
+            ok=False,
+            exit_code=-1,
+            stdout="",
+            stderr=f"Local sandbox command timed out after {timeout_sec}s and was terminated.",
             duration_ms=elapsed,
             mode="local-isolated",
         )

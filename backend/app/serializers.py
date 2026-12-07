@@ -116,12 +116,9 @@ def task_to_out(row: TaskRecordDB) -> TaskRecordOut:
     layers = _loads(row.layers_json, [])
     checkpoint = _loads(row.checkpoint_json, {})
     completed_idx = int(checkpoint.get("completed_layer_idx", -1))
-    can_resume = (
-        row.status == "异常"
-        and isinstance(layers, list)
-        and len(layers) > 0
-        and completed_idx < len(layers) - 1
-    )
+    has_pending_layers = isinstance(layers, list) and len(layers) > 0 and completed_idx < len(layers) - 1
+    has_pending_report = bool(checkpoint.get("report_pending"))
+    can_resume = row.status == "异常" and (has_pending_layers or has_pending_report)
     return TaskRecordOut(
         id=row.id,
         name=row.name,

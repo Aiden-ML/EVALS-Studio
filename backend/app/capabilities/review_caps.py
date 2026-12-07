@@ -10,6 +10,7 @@ from ..core.guardrails import safe_truncate, scan_secret_leaks
 from ..engines.sca_engine import discover_project_dependencies, query_osv_vulnerabilities
 from ..engines.static_engine import run_ast_lint_scan, run_security_static_audit
 from ..services.llm_service import chat_completion, extract_json_block
+from ..services.sandbox_service import commit_scoped_scan_root
 from .base import BaseCapability, CapabilityMeta, CapabilityResult, EvalContext, Finding, ModelEndpoint
 
 
@@ -324,29 +325,49 @@ class CodeHygieneCapability(BaseCapability):
                 )
             )
 
-        # 3. Industrial AST lint scan on local repository path if available
+        # 3. Industrial AST lint scan on commit-scoped local repository snapshot if available
         ast_issue_count = 0
         if ctx.repo_type == "Local Git" and ctx.repo_address and Path(ctx.repo_address).exists():
-            scan_root = Path(ctx.repo_address)
-            # Prefer scanning backend/app or src if present to stay focused
-            py_target = scan_root / "backend" / "app" if (scan_root / "backend" / "app").exists() else scan_root
-            lint_res = await run_ast_lint_scan(py_target)
-            if lint_res["ok"]:
-                ast_issue_count = int(lint_res.get("total", 0))
-                logs.append(f"AST static engine scanned {py_target.name}: {ast_issue_count} issues")
-                for idx, issue in enumerate(lint_res["issues"][:10]):
-                    findings.append(
-                        Finding(
-                            id=f"lint-ast-{idx + 1}",
-                            capability_id=self.meta.id,
-                            severity="P2",
-                            file_path=f"{Path(issue['file']).name}:{issue['line']}",
-                            title=f"[{issue['code']}] {issue['message']}",
-                            description=issue["message"],
-                            suggestion="按规范修复静态分析提示或移除未使用符号。",
-                            consensus="VERIFIED",
-                        )
+            async with commit_scoped_scan_root(ctx.repo_address, ctx.commit_sha) as (scan_root, ok, err_msg):
+                if not ok or scan_root is None:
+                    return CapabilityResult(
+                        capability_id=self.meta.id,
+                        capability_name=self.meta.name,
+                        status="ERROR",
+                        summary=err_msg or "指定提交工作树检出失败，拒绝回退扫描当前工作目录。",
+                        findings=[
+                            Finding(
+                                id="lint-checkout-err",
+                                capability_id=self.meta.id,
+                                severity="P0",
+                                file_path=ctx.repo_address,
+                                title=f"指定提交 `{ctx.commit_sha}` 检出失败",
+                                description=err_msg or "只读工作树检出失败。",
+                                suggestion="请确认 Commit SHA 有效后重新运行静态规范扫描。",
+                                consensus="VERIFIED",
+                            )
+                        ],
+                        logs=logs + [err_msg or "Worktree checkout failed"],
                     )
+                # Prefer scanning backend/app or src if present to stay focused
+                py_target = scan_root / "backend" / "app" if (scan_root / "backend" / "app").exists() else scan_root
+                lint_res = await run_ast_lint_scan(py_target)
+                if lint_res["ok"]:
+                    ast_issue_count = int(lint_res.get("total", 0))
+                    logs.append(f"AST static engine scanned {py_target.name}: {ast_issue_count} issues")
+                    for idx, issue in enumerate(lint_res["issues"][:10]):
+                        findings.append(
+                            Finding(
+                                id=f"lint-ast-{idx + 1}",
+                                capability_id=self.meta.id,
+                                severity="P2",
+                                file_path=f"{Path(issue['file']).name}:{issue['line']}",
+                                title=f"[{issue['code']}] {issue['message']}",
+                                description=issue["message"],
+                                suggestion="按规范修复静态分析提示或移除未使用符号。",
+                                consensus="VERIFIED",
+                            )
+                        )
 
         skills_count = len(ctx.skills_instructions)
         logs.append(f"Secret leaks: {len(secret_hits)}, debug residues: {debug_hits}, AST issues: {ast_issue_count}")
@@ -389,28 +410,48 @@ class SecurityAuditCapability(BaseCapability):
         findings: list[Finding] = []
         static_count = 0
 
-        # 1. Industrial static security scanner on local repo
+        # 1. Industrial static security scanner on commit-scoped local repo snapshot
         if ctx.repo_type == "Local Git" and ctx.repo_address and Path(ctx.repo_address).exists():
-            scan_root = Path(ctx.repo_address)
-            py_target = scan_root / "backend" / "app" if (scan_root / "backend" / "app").exists() else scan_root
-            sec_res = await run_security_static_audit(py_target)
-            if sec_res["ok"]:
-                static_count = int(sec_res.get("total", 0))
-                logs.append(f"Static security engine found {static_count} alerts on {py_target.name}")
-                for idx, it in enumerate(sec_res["issues"][:12]):
-                    findings.append(
-                        Finding(
-                            id=f"sec-static-{idx + 1}",
-                            capability_id=self.meta.id,
-                            severity=it["severity"],  # type: ignore[arg-type]
-                            file_path=f"{Path(it['file']).name}:{it['line']}",
-                            title=f"[{it['test_id']}] {it['message']}",
-                            description=it["message"],
-                            evidence=it["code_snippet"],
-                            suggestion="遵循 OWASP 安全编码规范修复该高危调用。",
-                            consensus="VERIFIED",
-                        )
+            async with commit_scoped_scan_root(ctx.repo_address, ctx.commit_sha) as (scan_root, ok, err_msg):
+                if not ok or scan_root is None:
+                    return CapabilityResult(
+                        capability_id=self.meta.id,
+                        capability_name=self.meta.name,
+                        status="ERROR",
+                        summary=err_msg or "指定提交工作树检出失败，拒绝回退扫描当前工作目录。",
+                        findings=[
+                            Finding(
+                                id="sec-checkout-err",
+                                capability_id=self.meta.id,
+                                severity="P0",
+                                file_path=ctx.repo_address,
+                                title=f"指定提交 `{ctx.commit_sha}` 检出失败",
+                                description=err_msg or "只读工作树检出失败。",
+                                suggestion="请确认 Commit SHA 有效后重新运行安全审计。",
+                                consensus="VERIFIED",
+                            )
+                        ],
+                        logs=logs + [err_msg or "Worktree checkout failed"],
                     )
+                py_target = scan_root / "backend" / "app" if (scan_root / "backend" / "app").exists() else scan_root
+                sec_res = await run_security_static_audit(py_target)
+                if sec_res["ok"]:
+                    static_count = int(sec_res.get("total", 0))
+                    logs.append(f"Static security engine found {static_count} alerts on {py_target.name}")
+                    for idx, it in enumerate(sec_res["issues"][:12]):
+                        findings.append(
+                            Finding(
+                                id=f"sec-static-{idx + 1}",
+                                capability_id=self.meta.id,
+                                severity=it["severity"],  # type: ignore[arg-type]
+                                file_path=f"{Path(it['file']).name}:{it['line']}",
+                                title=f"[{it['test_id']}] {it['message']}",
+                                description=it["message"],
+                                evidence=it["code_snippet"],
+                                suggestion="遵循 OWASP 安全编码规范修复该高危调用。",
+                                consensus="VERIFIED",
+                            )
+                        )
 
         # 2. Semantic auth/injection review on diff when diff text is present
         if ctx.diff_text.strip():
@@ -480,7 +521,31 @@ class DependencyScaCapability(BaseCapability):
                 logs=logs + ["Skipped: local repository path unavailable"],
             )
 
-        scan = discover_project_dependencies(Path(ctx.repo_address))
+        async with commit_scoped_scan_root(ctx.repo_address, ctx.commit_sha) as (scan_root, ok, err_msg):
+            if not ok or scan_root is None:
+                return CapabilityResult(
+                    capability_id=self.meta.id,
+                    capability_name=self.meta.name,
+                    status="ERROR",
+                    summary=err_msg or "指定提交工作树检出失败，拒绝回退扫描当前工作目录。",
+                    metrics={"manifests_count": 0, "dependencies_count": 0, "cve_count": 0, "worktree_isolated": False},
+                    findings=[
+                        Finding(
+                            id="sca-checkout-err",
+                            capability_id=self.meta.id,
+                            severity="P0",
+                            file_path=ctx.repo_address,
+                            title=f"指定提交 `{ctx.commit_sha}` 只读工作树检出失败",
+                            description=err_msg or "无法检出指定提交对应的依赖清单快照。",
+                            suggestion="请确认目标分支与 Commit SHA 有效后重新发起供应链扫描。",
+                            consensus="VERIFIED",
+                        )
+                    ],
+                    logs=logs + [err_msg or "Worktree checkout failed"],
+                )
+            scan = discover_project_dependencies(scan_root)
+            if (ctx.commit_sha or "").strip():
+                logs.append(f"Scanned isolated commit snapshot `{ctx.commit_sha}`")
         manifests = scan["manifests"]
         deps = scan["dependencies"]
         hygiene = scan["hygiene"]

@@ -62,8 +62,31 @@ class RegressionSuiteCapability(BaseCapability):
                 logs=logs + ["Skipped: local repository path unavailable"],
             )
 
-        async with checkout_readonly_worktree(ctx.repo_address, ctx.commit_sha or "HEAD") as (wt_dir, ok):
-            target_root = wt_dir if ok else Path(ctx.repo_address)
+        target_ref = (ctx.commit_sha or "HEAD").strip() or "HEAD"
+        async with checkout_readonly_worktree(ctx.repo_address, target_ref) as (wt_dir, ok):
+            if not ok:
+                return CapabilityResult(
+                    capability_id=self.meta.id,
+                    capability_name=self.meta.name,
+                    status="ERROR",
+                    summary=f"无法检出指定提交 `{target_ref}` 的只读工作树，已按 fail-closed 策略拒绝回退到用户工作目录执行回归测试。",
+                    metrics={"executed": False, "worktree_isolated": False, "commit_sha": target_ref},
+                    findings=[
+                        Finding(
+                            id="reg-checkout-err",
+                            capability_id=self.meta.id,
+                            severity="P0",
+                            file_path=ctx.repo_address,
+                            title=f"指定提交 `{target_ref}` 只读工作树检出失败",
+                            description="目标提交 SHA 不存在或无法创建隔离 git worktree，系统拒绝在用户当前工作目录直接运行测试并签发通过。",
+                            suggestion="请确认分支与 Commit SHA 有效后重新执行存量回归测试。",
+                            consensus="VERIFIED",
+                        )
+                    ],
+                    logs=logs + [f"Checkout failed for ref `{target_ref}`: refused fallback to live working tree"],
+                )
+
+            target_root = wt_dir
             detected = _detect_regression_command(target_root)
             if not detected:
                 return CapabilityResult(

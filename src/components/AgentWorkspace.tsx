@@ -83,6 +83,7 @@ export const AgentWorkspace: React.FC<{ onToast: (msg: string) => void }> = ({ o
 
   const agentRequireApproval = useEvalsStore((s) => s.agentRequireApproval);
   const toggleAgentRequireApproval = useEvalsStore((s) => s.toggleAgentRequireApproval);
+  const agentRunsByConv = useEvalsStore((s) => s.agentRunsByConv);
   const activeAgentRunId = useEvalsStore((s) => s.activeAgentRunId);
   const activeAgentConvId = useEvalsStore((s) => s.activeAgentConvId);
   const agentSteeringQueue = useEvalsStore((s) => s.agentSteeringQueue);
@@ -137,11 +138,15 @@ export const AgentWorkspace: React.FC<{ onToast: (msg: string) => void }> = ({ o
   const activeConv = conversations.find((c) => c.id === activeConversationId) || conversations[0];
   const activeRepo = repos.find((r) => r.id === activeConv?.repoId) || repos[0];
   const isCurrentConvStreaming = Boolean(activeConv?.messages.some((m) => m.isStreaming));
-  const canEnqueueSteering = Boolean(activeAgentRunId && activeAgentConvId === activeConv?.id);
-  const visibleSteeringQueue =
-    activeAgentConvId === activeConv?.id
-      ? agentSteeringQueue.filter((q) => q.status !== 'cancelled')
-      : [];
+  const convRuntime = activeConv ? agentRunsByConv[activeConv.id] : undefined;
+  const currentConvRunId =
+    convRuntime?.runId ?? (activeAgentConvId === activeConv?.id ? activeAgentRunId : null);
+  const currentConvApproval =
+    convRuntime?.pendingApproval ?? (activeAgentConvId === activeConv?.id ? pendingAgentApproval : null);
+  const canEnqueueSteering = Boolean(currentConvRunId);
+  const visibleSteeringQueue = (
+    convRuntime?.steeringQueue ?? (activeAgentConvId === activeConv?.id ? agentSteeringQueue : [])
+  ).filter((q) => q.status !== 'cancelled');
   const enabledModels = models.filter((m) => m.enabled);
   const currentModelObj =
     models.find((m) => m.name === selectedChatModel) || enabledModels[0] || models[0];
@@ -891,18 +896,16 @@ export const AgentWorkspace: React.FC<{ onToast: (msg: string) => void }> = ({ o
                       )}
 
                       {/* 2.5 Inline Human-in-the-Loop Approval Gate Card */}
-                      {msg.isStreaming &&
-                        pendingAgentApproval &&
-                        activeAgentConvId === activeConv?.id && (
+                      {msg.isStreaming && currentConvApproval && (
                           <div className="rounded-[12px] border-[1.5px] border-ink bg-yellow-soft/60 p-3.5 space-y-2.5">
                             <div className="flex items-start justify-between gap-3">
                               <div className="space-y-0.5 min-w-0">
                                 <div className="flex items-center gap-1.5 text-xs font-black text-ink">
                                   <ShieldCheck className="w-4 h-4 text-ink shrink-0" />
-                                  <span>人工审批门禁 · {pendingAgentApproval.title}</span>
+                                  <span>人工审批门禁 · {currentConvApproval.title}</span>
                                 </div>
                                 <p className="text-[11.5px] text-muted">
-                                  {pendingAgentApproval.summary}
+                                  {currentConvApproval.summary}
                                 </p>
                               </div>
                               <span className="px-2 py-0.5 rounded-full bg-yellow border border-ink text-[10px] font-bold text-ink shrink-0">
@@ -910,10 +913,10 @@ export const AgentWorkspace: React.FC<{ onToast: (msg: string) => void }> = ({ o
                               </span>
                             </div>
 
-                            {Array.isArray(pendingAgentApproval.payload?.layers) &&
-                              pendingAgentApproval.payload.layers.length > 0 && (
+                            {Array.isArray(currentConvApproval.payload?.layers) &&
+                              currentConvApproval.payload.layers.length > 0 && (
                                 <div className="flex flex-wrap items-center gap-1.5">
-                                  {pendingAgentApproval.payload.layers.map((layer, lIdx) => (
+                                  {currentConvApproval.payload.layers.map((layer, lIdx) => (
                                     <span
                                       key={lIdx}
                                       className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-300 text-[11px] font-mono text-ink"
@@ -1000,9 +1003,14 @@ export const AgentWorkspace: React.FC<{ onToast: (msg: string) => void }> = ({ o
                           <span
                             className={cn(
                               'px-3 py-1 rounded-full text-xs font-bold border shrink-0',
-                              msg.reportCard.verdict.includes('BLOCK')
+                              msg.reportCard.verdict.includes('BLOCK') ||
+                                msg.reportCard.verdict.includes('ERROR')
                                 ? 'bg-[#FEE2E2] text-[#DC2626] border-[#FCA5A5]'
-                                : 'bg-[#DCFCE7] text-[#15803D] border-[#86EFAC]'
+                                : msg.reportCard.verdict.includes('SKIPPED') ||
+                                    msg.reportCard.verdict.includes('WARN') ||
+                                    msg.reportCard.verdict.includes('CANCELLED')
+                                  ? 'bg-[#FEF3C7] text-[#B45309] border-[#FCD34D]'
+                                  : 'bg-[#DCFCE7] text-[#15803D] border-[#86EFAC]'
                             )}
                           >
                             {msg.reportCard.verdict}

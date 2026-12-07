@@ -123,6 +123,9 @@ def validate_report_dir(path_str: str) -> str:
     for prefix in _FORBIDDEN_REPORT_PREFIXES:
         if normalized == prefix or normalized.startswith(prefix + "/"):
             raise ValueError(f"安全拦截：禁止将报告写入受保护系统目录 ({cleaned})")
+    target_path = Path(cleaned).expanduser()
+    if target_path.exists() and target_path.is_file():
+        raise ValueError(f"非法报告目录：目标路径已存在且是普通文件 ({cleaned})")
     return cleaned
 
 
