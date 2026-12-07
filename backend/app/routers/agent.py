@@ -107,9 +107,28 @@ def _build_report_card(task_out: dict[str, Any] | None) -> dict[str, Any] | None
     if not task_out:
         return None
     status = str(task_out.get("status") or "已通过")
-    verdict = "BLOCK 拦截" if status == "异常" else "PASS 通过"
+    report_md = str(task_out.get("reportMarkdown") or "")
     stages = task_out.get("stages") or []
-    cap_count = sum(len(st.get("items") or []) for st in stages)
+    all_items = [it for st in stages for it in (st.get("items") or [])]
+    all_skipped = bool(all_items) and all(
+        str(it.get("duration") or "").startswith("SKIPPED") for it in all_items
+    )
+    is_cancelled = (
+        "CANCELLED" in report_md
+        or any("任务已被用户手动中止" in str(lg.get("text") or "") for lg in (task_out.get("logs") or []))
+    )
+    if is_cancelled:
+        verdict = "CANCELLED 已中止"
+    elif all_skipped or "**SKIPPED**" in report_md:
+        verdict = "SKIPPED 未执行"
+    elif status == "异常":
+        verdict = "BLOCK 拦截"
+    elif "**WARN**" in report_md:
+        verdict = "WARN 告警"
+    else:
+        verdict = "PASS 通过"
+
+    cap_count = len(all_items)
     return {
         "title": str(task_out.get("name") or "自动化评测报告"),
         "summary": (

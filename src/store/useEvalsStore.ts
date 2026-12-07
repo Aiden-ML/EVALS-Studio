@@ -86,6 +86,12 @@ export interface PendingApprovalGate {
   editedLayers?: string[][] | null;
 }
 
+export interface ConvAgentRuntime {
+  runId: string | null;
+  steeringQueue: SteeringQueueItem[];
+  pendingApproval: PendingApprovalGate | null;
+}
+
 export interface Conversation {
   id: string;
   repoId: string;
@@ -273,9 +279,10 @@ interface EvalsState {
   toggleMessageStage: (convId: string, msgId: string, stageId: string) => void;
   sendAgentMessage: (text: string, attachments: AttachmentItem[]) => void;
 
-  // Agent HITL Steering Queue & Approval Gate State
+  // Agent HITL Steering Queue & Approval Gate State (per-conversation + active-session projection)
   agentRequireApproval: boolean;
   toggleAgentRequireApproval: () => void;
+  agentRunsByConv: Record<string, ConvAgentRuntime>;
   activeAgentRunId: string | null;
   activeAgentConvId: string | null;
   agentSteeringQueue: SteeringQueueItem[];
@@ -364,7 +371,20 @@ interface EvalsState {
 }
 
 const _activeTaskStreams = new Map<string, EventSource>();
-let _activeAgentAbort: AbortController | null = null;
+const _activeAgentAborts = new Map<string, AbortController>();
+
+function syncActiveAgentFields(
+  activeConvId: string,
+  runsByConv: Record<string, ConvAgentRuntime>
+) {
+  const rt = activeConvId ? runsByConv[activeConvId] : undefined;
+  return {
+    activeAgentRunId: rt?.runId ?? null,
+    activeAgentConvId: rt ? activeConvId : null,
+    agentSteeringQueue: rt?.steeringQueue ?? [],
+    pendingAgentApproval: rt?.pendingApproval ?? null,
+  };
+}
 
 function closeTaskStream(taskId: string) {
   const es = _activeTaskStreams.get(taskId);
@@ -588,7 +608,11 @@ export const useEvalsStore = create<EvalsState>((set, get) => ({
   activeConversationId: '',
   selectedChatModel: '',
   setSelectedChatModel: (m) => set({ selectedChatModel: m }),
-  selectConversation: (id) => set({ activeConversationId: id }),
+  selectConversation: (id) =>
+    set((s) => ({
+      activeConversationId: id,
+      ...syncActiveAgentFields(id, s.agentRunsByConv),
+    })),
   createConversation: (repoId) => {
     const tempId = 'conv-' + Date.now();
     set((s) => ({
@@ -603,15 +627,26 @@ export const useEvalsStore = create<EvalsState>((set, get) => ({
         ...s.conversations,
       ],
       activeConversationId: tempId,
+      ...syncActiveAgentFields(tempId, s.agentRunsByConv),
       mode: 'agent',
     }));
     void api
       .createConversation(repoId)
       .then((created) => {
-        set((s) => ({
-          conversations: s.conversations.map((c) => (c.id === tempId ? created : c)),
-          activeConversationId: s.activeConversationId === tempId ? created.id : s.activeConversationId,
-        }));
+        set((s) => {
+          const nextActiveId = s.activeConversationId === tempId ? created.id : s.activeConversationId;
+          const nextRuns = { ...s.agentRunsByConv };
+          if (nextRuns[tempId]) {
+            nextRuns[created.id] = nextRuns[tempId];
+            delete nextRuns[tempId];
+          }
+          return {
+            conversations: s.conversations.map((c) => (c.id === tempId ? created : c)),
+            activeConversationId: nextActiveId,
+            agentRunsByConv: nextRuns,
+            ...syncActiveAgentFields(nextActiveId, nextRuns),
+          };
+        });
       })
       .catch(() => {});
   },
@@ -720,19 +755,31 @@ export const useEvalsStore = create<EvalsState>((set, get) => ({
   agentRequireApproval: false,
   toggleAgentRequireApproval: () =>
     set((s) => ({ agentRequireApproval: !s.agentRequireApproval })),
+  agentRunsByConv: {},
   activeAgentRunId: null,
   activeAgentConvId: null,
   agentSteeringQueue: [],
   pendingAgentApproval: null,
 
   enqueueAgentSteering: async (message) => {
-    const runId = get().activeAgentRunId;
+    const st = get();
+    const convId = st.activeConversationId;
+    const rt = convId ? st.agentRunsByConv[convId] : undefined;
+    const runId = rt?.runId ?? st.activeAgentRunId;
     const trimmed = message.trim();
     if (!runId || !trimmed) return false;
     try {
       const res = await api.enqueueAgentSteering(runId, trimmed);
-      set({
-        agentSteeringQueue: (res.queue as unknown as SteeringQueueItem[]) || get().agentSteeringQueue,
+      const nextQueue = (res.queue as unknown as SteeringQueueItem[]) || rt?.steeringQueue || st.agentSteeringQueue;
+      set((s) => {
+        if (convId && s.agentRunsByConv[convId]) {
+          const nextRuns = {
+            ...s.agentRunsByConv,
+            [convId]: { ...s.agentRunsByConv[convId], steeringQueue: nextQueue },
+          };
+          return { agentRunsByConv: nextRuns, ...syncActiveAgentFields(s.activeConversationId, nextRuns) };
+        }
+        return { agentSteeringQueue: nextQueue };
       });
       return true;
     } catch {
@@ -741,12 +788,23 @@ export const useEvalsStore = create<EvalsState>((set, get) => ({
   },
 
   withdrawAgentSteering: async (itemId) => {
-    const runId = get().activeAgentRunId;
+    const st = get();
+    const convId = st.activeConversationId;
+    const rt = convId ? st.agentRunsByConv[convId] : undefined;
+    const runId = rt?.runId ?? st.activeAgentRunId;
     if (!runId) return;
     try {
       const res = await api.withdrawAgentSteering(runId, itemId);
-      set({
-        agentSteeringQueue: (res.queue as unknown as SteeringQueueItem[]) || get().agentSteeringQueue,
+      const nextQueue = (res.queue as unknown as SteeringQueueItem[]) || rt?.steeringQueue || st.agentSteeringQueue;
+      set((s) => {
+        if (convId && s.agentRunsByConv[convId]) {
+          const nextRuns = {
+            ...s.agentRunsByConv,
+            [convId]: { ...s.agentRunsByConv[convId], steeringQueue: nextQueue },
+          };
+          return { agentRunsByConv: nextRuns, ...syncActiveAgentFields(s.activeConversationId, nextRuns) };
+        }
+        return { agentSteeringQueue: nextQueue };
       });
     } catch {
       // ignore if already consumed
@@ -754,8 +812,11 @@ export const useEvalsStore = create<EvalsState>((set, get) => ({
   },
 
   resolveAgentApproval: async (decision, note = '', editedLayers) => {
-    const runId = get().activeAgentRunId;
-    const pending = get().pendingAgentApproval;
+    const st = get();
+    const convId = st.activeConversationId;
+    const rt = convId ? st.agentRunsByConv[convId] : undefined;
+    const runId = rt?.runId ?? st.activeAgentRunId;
+    const pending = rt?.pendingApproval ?? st.pendingAgentApproval;
     if (!runId || !pending) return;
     try {
       await api.resolveAgentApproval(runId, {
@@ -764,25 +825,45 @@ export const useEvalsStore = create<EvalsState>((set, get) => ({
         note,
         editedLayers,
       });
-      set({ pendingAgentApproval: null });
+      set((s) => {
+        if (convId && s.agentRunsByConv[convId]) {
+          const nextRuns = {
+            ...s.agentRunsByConv,
+            [convId]: { ...s.agentRunsByConv[convId], pendingApproval: null },
+          };
+          return { agentRunsByConv: nextRuns, ...syncActiveAgentFields(s.activeConversationId, nextRuns) };
+        }
+        return { pendingAgentApproval: null };
+      });
     } catch {
       // backend SSE will reconcile
     }
   },
 
   cancelActiveAgentRun: async () => {
-    const runId = get().activeAgentRunId;
+    const st = get();
+    const convId = st.activeConversationId;
+    const rt = convId ? st.agentRunsByConv[convId] : undefined;
+    const runId = rt?.runId ?? st.activeAgentRunId;
     if (runId) {
       await api.cancelAgentRun(runId).catch(() => {});
     }
-    if (_activeAgentAbort) {
-      _activeAgentAbort.abort();
-      _activeAgentAbort = null;
+    const controller = convId ? _activeAgentAborts.get(convId) : undefined;
+    if (controller) {
+      controller.abort();
+      _activeAgentAborts.delete(convId);
     }
-    set({
-      activeAgentRunId: null,
-      activeAgentConvId: null,
-      pendingAgentApproval: null,
+    set((s) => {
+      if (convId && s.agentRunsByConv[convId]) {
+        const nextRuns = { ...s.agentRunsByConv };
+        delete nextRuns[convId];
+        return { agentRunsByConv: nextRuns, ...syncActiveAgentFields(s.activeConversationId, nextRuns) };
+      }
+      return {
+        activeAgentRunId: null,
+        activeAgentConvId: null,
+        pendingAgentApproval: null,
+      };
     });
   },
 
@@ -829,22 +910,53 @@ export const useEvalsStore = create<EvalsState>((set, get) => ({
         thinkingExpanded: true,
       };
 
-      set((s) => ({
-        activeAgentConvId: convId,
-        activeAgentRunId: null,
-        agentSteeringQueue: [],
-        pendingAgentApproval: null,
-        conversations: s.conversations.map((c) =>
-          c.id === convId
-            ? {
-                ...c,
-                updatedAt: '刚刚',
-                title: c.messages.length === 0 ? (text.trim() || '附件评测对话').slice(0, 18) : c.title,
-                messages: [...c.messages, userMsg, initialAgentMsg],
-              }
-            : c
-        ),
-      }));
+      const updateConvRuntime = (
+        updater: (prev: ConvAgentRuntime) => ConvAgentRuntime | null
+      ) => {
+        set((s) => {
+          const prev = s.agentRunsByConv[convId] || {
+            runId: null,
+            steeringQueue: [],
+            pendingApproval: null,
+          };
+          const updated = updater(prev);
+          const nextRuns = { ...s.agentRunsByConv };
+          if (updated === null) {
+            delete nextRuns[convId];
+          } else {
+            nextRuns[convId] = updated;
+          }
+          return {
+            agentRunsByConv: nextRuns,
+            ...syncActiveAgentFields(s.activeConversationId, nextRuns),
+          };
+        });
+      };
+
+      set((s) => {
+        const nextRuns: Record<string, ConvAgentRuntime> = {
+          ...s.agentRunsByConv,
+          [convId]: {
+            runId: null,
+            steeringQueue: [],
+            pendingApproval: null,
+          },
+        };
+        return {
+          agentRunsByConv: nextRuns,
+          ...syncActiveAgentFields(s.activeConversationId, nextRuns),
+          conversations: s.conversations.map((c) =>
+            c.id === convId
+              ? {
+                  ...c,
+                  updatedAt: '刚刚',
+                  title: c.messages.length === 0 ? (text.trim() || '附件评测对话').slice(0, 18) : c.title,
+                  messages: [...c.messages, userMsg, initialAgentMsg],
+                }
+              : c
+          ),
+        };
+      });
 
       const patchAgent = (updater: (m: ChatMessage) => ChatMessage) => {
         set((s) => ({
@@ -871,7 +983,7 @@ export const useEvalsStore = create<EvalsState>((set, get) => ({
       };
 
       const controller = new AbortController();
-      _activeAgentAbort = controller;
+      _activeAgentAborts.set(convId, controller);
 
       try {
         await api.streamAgentChat(
@@ -891,7 +1003,7 @@ export const useEvalsStore = create<EvalsState>((set, get) => ({
               const newTitle = data.conversationTitle ? String(data.conversationTitle) : null;
               const serverRunId = data.runId ? String(data.runId) : null;
               if (serverRunId) {
-                set({ activeAgentRunId: serverRunId, activeAgentConvId: convId });
+                updateConvRuntime((prev) => ({ ...prev, runId: serverRunId }));
               }
               if (serverAgentId && serverAgentId !== agentMsgId) {
                 const oldId = agentMsgId;
@@ -912,11 +1024,14 @@ export const useEvalsStore = create<EvalsState>((set, get) => ({
               }
             } else if (ev === 'queue_updated' || ev === 'queue_consumed') {
               const queue = (data.queue as unknown as SteeringQueueItem[]) || [];
-              set({ agentSteeringQueue: queue });
+              updateConvRuntime((prev) => ({ ...prev, steeringQueue: queue }));
             } else if (ev === 'approval_required') {
-              set({ pendingAgentApproval: data as unknown as PendingApprovalGate });
+              updateConvRuntime((prev) => ({
+                ...prev,
+                pendingApproval: data as unknown as PendingApprovalGate,
+              }));
             } else if (ev === 'approval_resolved') {
-              set({ pendingAgentApproval: null });
+              updateConvRuntime((prev) => ({ ...prev, pendingApproval: null }));
             } else if (ev === 'thinking') {
               const delta = String(data.delta || '');
               if (delta) {
@@ -965,11 +1080,7 @@ export const useEvalsStore = create<EvalsState>((set, get) => ({
                   content: m.content || '> ⏹️ 本次 Agent 执行已由人工中止。',
                 }));
               }
-              set({
-                activeAgentRunId: null,
-                activeAgentConvId: null,
-                pendingAgentApproval: null,
-              });
+              updateConvRuntime(() => null);
             } else if (ev === 'done') {
               const finalMsg = data.assistantMessage as ChatMessage | undefined;
               const finalTask = data.task as TaskRecord | undefined;
@@ -981,12 +1092,7 @@ export const useEvalsStore = create<EvalsState>((set, get) => ({
               if (finalTask && finalTask.id) {
                 upsertTask(finalTask);
               }
-              set({
-                activeAgentRunId: null,
-                activeAgentConvId: null,
-                pendingAgentApproval: null,
-                agentSteeringQueue: [],
-              });
+              updateConvRuntime(() => null);
             } else if (ev === 'error') {
               const errMsg = data.assistantMessage as ChatMessage | undefined;
               const errText = String(data.error || 'Agent 执行失败');
@@ -1000,11 +1106,7 @@ export const useEvalsStore = create<EvalsState>((set, get) => ({
                   content: `> ⚠️ ${errText}`,
                 }));
               }
-              set({
-                activeAgentRunId: null,
-                activeAgentConvId: null,
-                pendingAgentApproval: null,
-              });
+              updateConvRuntime(() => null);
             }
           },
           controller.signal
@@ -1019,14 +1121,10 @@ export const useEvalsStore = create<EvalsState>((set, get) => ({
           content: m.content || (isAbort ? '> ⏹️ 本次 Agent 执行已由人工中止。' : `> ⚠️ Agent 请求失败：${msg}`),
         }));
       } finally {
-        if (_activeAgentAbort === controller) {
-          _activeAgentAbort = null;
+        if (_activeAgentAborts.get(convId) === controller) {
+          _activeAgentAborts.delete(convId);
+          updateConvRuntime(() => null);
         }
-        set({
-          activeAgentRunId: null,
-          activeAgentConvId: null,
-          pendingAgentApproval: null,
-        });
       }
     };
     void run();

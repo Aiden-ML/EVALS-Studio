@@ -90,7 +90,7 @@ async def evaluate_rag_samples(
     reasons: list[str] = []
     errors: list[str] = []
 
-    for sample in samples[:10]:
+    for sample in samples:
         q = str(sample.get("question") or sample.get("input") or "")
         actual = str(sample.get("actual_output") or "")
         expected = str(sample.get("expected_output") or sample.get("expected_answer") or actual)
@@ -130,7 +130,7 @@ async def evaluate_rag_samples(
     return {
         "ok": True,
         "score": round(sum(scores) / len(scores), 3),
-        "sample_count": len(samples[:10]),
+        "sample_count": len(samples),
         "reasons": reasons,
         "errors": errors,
     }
@@ -148,24 +148,33 @@ async def evaluate_agent_trajectories(
     - metric_kind='task': TaskCompletionMetric
     """
     from deepeval.metrics import TaskCompletionMetric, ToolCorrectnessMetric
-    from deepeval.test_case import LLMTestCase, ToolCall
+    from deepeval.test_case import LLMTestCase, ToolCall, ToolCallParams
 
     judge = _build_judge_llm(judge_endpoint)
     scores: list[float] = []
     reasons: list[str] = []
     errors: list[str] = []
 
-    for tr in trajectories[:10]:
-        called = [
-            ToolCall(name=str(t.get("name") or ""), input_parameters=t.get("args") or {})
-            for t in (tr.get("tools_called") or [])
-            if isinstance(t, dict)
-        ]
-        expected = [
-            ToolCall(name=str(t.get("name") or ""), input_parameters=t.get("args") or {})
-            for t in (tr.get("expected_tools") or [])
-            if isinstance(t, dict)
-        ]
+    def _extract_called_tool(t: dict[str, Any]) -> ToolCall:
+        raw_args = t.get("args") if "args" in t else t.get("input_parameters")
+        return ToolCall(
+            name=str(t.get("name") or ""),
+            input_parameters=raw_args if isinstance(raw_args, dict) else {},
+        )
+
+    def _extract_expected_tool(t: dict[str, Any]) -> ToolCall:
+        has_args = ("args" in t and t["args"] is not None) or (
+            "input_parameters" in t and t["input_parameters"] is not None
+        )
+        raw_args = (t.get("args") if "args" in t else t.get("input_parameters")) if has_args else None
+        return ToolCall(
+            name=str(t.get("name") or ""),
+            input_parameters=raw_args if isinstance(raw_args, dict) else None,
+        )
+
+    for tr in trajectories:
+        called = [_extract_called_tool(t) for t in (tr.get("tools_called") or []) if isinstance(t, dict)]
+        expected = [_extract_expected_tool(t) for t in (tr.get("expected_tools") or []) if isinstance(t, dict)]
         tc = LLMTestCase(
             input=str(tr.get("input") or tr.get("task") or ""),
             actual_output=str(tr.get("actual_output") or ""),
@@ -177,6 +186,7 @@ async def evaluate_agent_trajectories(
             ToolCorrectnessMetric(
                 threshold=threshold,
                 model=judge,
+                evaluation_params=[ToolCallParams.INPUT_PARAMETERS],
                 include_reason=True,
                 should_exact_match=True,
             )
@@ -210,7 +220,7 @@ async def evaluate_agent_trajectories(
     return {
         "ok": True,
         "score": round(sum(scores) / len(scores), 3),
-        "sample_count": len(trajectories[:10]),
+        "sample_count": len(trajectories),
         "reasons": reasons,
         "errors": errors,
     }

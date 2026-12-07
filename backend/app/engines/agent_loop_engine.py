@@ -141,10 +141,33 @@ async def execute_pipeline_with_live_bridge(
                 continue
 
     forwarder = asyncio.create_task(_forward_live_stages())
+    pipeline_task = asyncio.create_task(
+        run_orchestrated_task(task_id, session_factory=deps.session_factory)
+    )
+    task_bus.register_run(task_id, pipeline_task)
     if deps.run_id:
         hitl_manager.bind_active_task(deps.run_id, task_id)
+    final_out: dict[str, Any] | None = None
+    cancelled_externally = False
     try:
-        final_out = await run_orchestrated_task(task_id, session_factory=deps.session_factory)
+        final_out = await pipeline_task
+        cancelled_externally = bool(
+            task_bus.is_cancelled(task_id)
+            or (
+                final_out
+                and final_out.get("status") == "异常"
+                and (
+                    "CANCELLED" in str(final_out.get("reportMarkdown") or "")
+                    or any("任务已被用户手动中止" in str(lg.get("text") or "") for lg in (final_out.get("logs") or []))
+                )
+            )
+        )
+    except asyncio.CancelledError:
+        task_bus.request_cancel(task_id)
+        if not pipeline_task.done():
+            pipeline_task.cancel()
+        await asyncio.gather(pipeline_task, return_exceptions=True)
+        raise
     finally:
         if deps.run_id:
             hitl_manager.bind_active_task(deps.run_id, None)
@@ -164,6 +187,10 @@ async def execute_pipeline_with_live_bridge(
                 "task": final_out,
             },
         )
+    if cancelled_externally:
+        if deps.run_id:
+            hitl_manager.cancel_run(deps.run_id)
+        raise asyncio.CancelledError("任务已在任务中心被用户手动停止")
     return final_out or {}
 
 

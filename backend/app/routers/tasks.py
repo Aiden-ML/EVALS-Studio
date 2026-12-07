@@ -196,7 +196,9 @@ async def resume_task(task_id: str, db: Session = Depends(get_db)):
     layers = json.loads(row.layers_json or "[]")
     checkpoint = json.loads(row.checkpoint_json or "{}")
     completed_idx = int(checkpoint.get("completed_layer_idx", -1))
-    if not layers or completed_idx >= len(layers) - 1:
+    has_pending_layers = bool(layers) and completed_idx < len(layers) - 1
+    has_pending_report = bool(checkpoint.get("report_pending"))
+    if not (has_pending_layers or has_pending_report):
         raise HTTPException(status_code=400, detail="当前任务无可续跑的未完成阶段")
 
     row.status = "运行中"
