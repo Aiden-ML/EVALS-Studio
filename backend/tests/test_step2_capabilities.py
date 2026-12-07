@@ -399,3 +399,103 @@ async def test_real_perf_engine_and_cap_perf_sla_enforcement(client: TestClient)
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_agent_tool_strict_mode_blocks_unauthorized_extra_tool_calls(client: TestClient):
+    res = client.post(
+        "/api/capabilities/cap-agent-tool/run",
+        json={
+            "extraParams": {
+                "agent_trajectories": [
+                    {
+                        "input": "Query order #1001",
+                        "actual_output": "Queried order and also ran shell",
+                        "tools_called": [
+                            {"name": "get_order", "args": {"id": 1001}},
+                            {"name": "unauthorized_shell_exec", "args": {"cmd": "id"}},
+                        ],
+                        "expected_tools": [{"name": "get_order", "args": {"id": 1001}}],
+                    }
+                ]
+            }
+        },
+    )
+    assert res.status_code == 200
+    body = res.json()["result"]
+    assert body["status"] in ("BLOCK", "WARN")
+    assert body["metrics"]["tool_accuracy"] < 0.85
+
+
+def test_concurrency_live_http_burst_probe_detects_oversell_race(client: TestClient):
+    import http.server
+    import socketserver
+    import threading
+    import time
+
+    state = {"stock": 1}
+
+    class _RaceHandler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            cur = state["stock"]
+            if cur > 0:
+                time.sleep(0.02)
+                state["stock"] = cur - 1
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"ok":true}')
+            else:
+                self.send_response(409)
+                self.end_headers()
+
+        def log_message(self, format, *args):  # noqa: A002, ARG002
+            return
+
+    class _Srv(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        daemon_threads = True
+
+    srv = _Srv(("127.0.0.1", 0), _RaceHandler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        r = client.post(
+            "/api/capabilities/cap-concurrency/run",
+            json={
+                "extraParams": {
+                    "concurrency_target": {
+                        "url": f"http://127.0.0.1:{port}/deduct",
+                        "method": "POST",
+                        "workers": 6,
+                        "expect_max_success": 1,
+                    }
+                }
+            },
+        )
+        assert r.status_code == 200
+        out = r.json()["result"]
+        assert out["status"] == "BLOCK"
+        assert out["metrics"]["success_2xx"] > 1
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_openapi_nested_discovery_and_sca_lockfile_precedence(tmp_path: Path):
+    from app.engines.contract_fuzz_engine import discover_openapi_spec
+    from app.engines.sca_engine import discover_project_dependencies
+
+    # Nested non-root OpenAPI spec discovery (e.g., VAmPI openapi_specs/openapi3.yml)
+    spec_dir = tmp_path / "openapi_specs"
+    spec_dir.mkdir(parents=True)
+    spec_file = spec_dir / "openapi3.yml"
+    spec_file.write_text("openapi: 3.0.3\ninfo:\n  title: Demo\n  version: '1.0'\npaths:\n  /ping:\n    get: {}\n", encoding="utf-8")
+    assert discover_openapi_spec(tmp_path) == spec_file
+
+    # Lockfile versions take precedence over package.json caret lower bounds
+    (tmp_path / "package.json").write_text('{"dependencies": {"vite": "^6.0.5"}}', encoding="utf-8")
+    (tmp_path / "package-lock.json").write_text(
+        '{"packages": {"node_modules/vite": {"version": "6.4.6"}}}',
+        encoding="utf-8",
+    )
+    discovered = discover_project_dependencies(tmp_path)
+    vite_versions = [d["version"] for d in discovered["dependencies"] if d["name"] == "vite"]
+    assert vite_versions == ["6.4.6"]

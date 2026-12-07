@@ -1,6 +1,6 @@
 # EVALS-Studio
 
-[![EVALS-Studio CI](https://github.com/Aiden-ML/EVALS-Studio/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/Aiden-ML/EVALS-Studio/actions/workflows/ci.yml)
+[![EVALS-Studio CI](https://github.com/Aiden-ML/EVALS-Studio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Aiden-ML/EVALS-Studio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB.svg)](https://www.python.org/)
 [![React 18 + TypeScript](https://img.shields.io/badge/Frontend-React%2018%20%2B%20TS-61DAFB.svg)](https://react.dev/)
@@ -14,7 +14,7 @@
 ## 核心特性
 
 - **双轨协同工作台**
-  - **Agent 对话轨**：支持 `@评测模板` 确定性直达、`《报告模板》` 指定输出、`/Skill` 规则注入、`#Commit` 快照锁定与 PDF/MD/代码附件上传；开放指令自动进入强类型 Tool-Calling 循环，并由**强制完成门禁**杜绝凭空编造结论。
+  - **Agent 对话轨**：支持 `@评测模板` 确定性直达、`《报告模板》` 指定输出、`/Skill` 规则注入、`#Commit` 快照锁定与 PDF/MD/代码附件上传；开放指令自动进入强类型 Tool-Calling 循环，内置**强制完成门禁**与**人机互动消息队列（Steering Queue）+ 人工审批门禁**（支持运行中插队注入、撤回、审批修改/驳回自纠错与协同中止）。
   - **自主编排轨**：无限缩放画布，支持拖拽合并并行组、就地插入串行阶段、横向自动拐弯 / 纵向排列切换、失败熔断（Fail-Fast）开关与单能力即时试跑。
 - **全生命周期 18 项原生评测能力**
   - 覆盖 **代码审阅与静态安全（5）**、**黑盒与接口契约（3）**、**集成与系统并发（4）**、**回归与需求验收（2）**、**AI 能力与安全评测（4）**，约覆盖后端 / API / AI 应用 90% 日常研发与发布门禁场景。
@@ -71,6 +71,20 @@ npm run dev
 | **集成与系统并发测试** | 4 | HTTP + SQL 落库校验 (`cap-sql`) · 多步业务场景链路 (`cap-scenario`) · 并发竞态与幂等探针 (`cap-concurrency`) · 接口延迟与负载基线 (`cap-perf`) |
 | **回归执行与需求验收** | 2 | 存量测试沙箱回归 (`cap-regression`) · 需求验收核验 (`cap-acceptance`) |
 | **AI 能力与安全评测** | 4 | RAG 检索召回与精度 (`cap-rag-ret`) · RAG 防幻觉与拒答 (`cap-rag-faith`) · Agent 工具准确率 (`cap-agent-tool`) · Agent 任务完成与攻防 (`cap-agent-task`) |
+
+---
+
+## 外部权威基准实测速览（100% 可复现）
+
+基于外部公开数据集（锁定 Commit SHA + `seed=42` 1:1 均衡抽样）与真实绑定公开漏洞仓库实测（完整置信区间、消融实验与误差分析见 [**实测基准报告**](docs/benchmarks.md)）：
+
+| 评测赛道 | 外部基准 / 真实绑定仓库 | 样本量 | 实测核心指标 |
+| :--- | :--- | :---: | :--- |
+| **静态安全扫描 (`cap-sec`)** | `OWASP-Benchmark/BenchmarkPython` v0.1 | 200 | **TPR `53.0%` · Youden J `30.0%` · F1 `60.2%`**（2.4s）；叠加语义审阅+FactCheck 难例误报率 **`100% → 12.5%`** |
+| **真实漏洞仓端到端** | `erev0s/VAmPI`（直接克隆并绑定） | 4 能力并发 | **2.1s** 实时检出 **20 个已知 CVE (`BLOCK`) + 9 处安全告警 (`BLOCK`) + 23 处 AST 告警** |
+| **RAG 防幻觉裁判 (`cap-rag-faith`)** | `RUCAIBox/HaluEval` QA | 60 | **Acc `76.7%` · Precision `86.4%` · FPR `10.0%`**，3 轮判定一致率 **`100.0%`** |
+| **Agent 工具 & 注入攻防** | UC Berkeley `BFCL v4` + UIUC `InjecAgent` | 100 + 60 | 工具精确校验 **`100.0%` F1**（P50 `1.6 ms`）；提示词注入检出 **`100.0%` F1**（`0%` 误报） |
+| **并发竞态 & Agent HITL** | 真实绑定仓 + 无锁扣库存靶场 | 5 轮 + 12 次实网 | 并发超卖检出 **`5/5 (100%)`** · 压测 P50 **`±0.5 ms`** · L1 路由 **`100%`** · Agent+HITL **`91.7%`** |
 
 ---
 
