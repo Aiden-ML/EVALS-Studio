@@ -1,9 +1,12 @@
 """Isolated sandbox runtime and declarative HTTP/SQL integration runner for EVALS-Studio."""
 
 import asyncio
+import os
 import shutil
+import signal
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 from contextlib import asynccontextmanager, suppress
@@ -101,6 +104,30 @@ async def commit_scoped_scan_root(repo_path: str | None, commit_sha: str | None)
         yield wt_dir, True, None
 
 
+async def _terminate_process_tree(proc: asyncio.subprocess.Process) -> None:
+    """Forcefully terminate a subprocess AND all of its descendant child processes."""
+    if proc.returncode is not None:
+        return
+    pid = proc.pid
+    if pid:
+        if sys.platform == "win32":
+            with suppress(Exception):
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(pid)],
+                    capture_output=True,
+                    timeout=5,
+                    check=False,
+                )
+        else:
+            with suppress(Exception):
+                os.killpg(pid, signal.SIGKILL)
+    with suppress(Exception):
+        if proc.returncode is None:
+            proc.kill()
+    with suppress(Exception):
+        await asyncio.wait_for(proc.wait(), timeout=2.0)
+
+
 async def run_in_sandbox(
     command: list[str],
     workdir: Path,
@@ -181,13 +208,17 @@ async def run_in_sandbox(
 
     # Graceful local isolated fallback when Docker daemon is not running
     proc: asyncio.subprocess.Process | None = None
+    spawn_kwargs: dict[str, Any] = {
+        "cwd": str(workdir),
+        "stdout": asyncio.subprocess.PIPE,
+        "stderr": asyncio.subprocess.PIPE,
+    }
+    if sys.platform == "win32":
+        spawn_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        spawn_kwargs["start_new_session"] = True
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *command,
-            cwd=str(workdir),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
+        proc = await asyncio.create_subprocess_exec(*command, **spawn_kwargs)
         stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout_sec)
         elapsed = int((time.perf_counter() - t0) * 1000)
         return CommandExecResult(
@@ -199,18 +230,12 @@ async def run_in_sandbox(
             mode="local-isolated",
         )
     except asyncio.CancelledError:
-        if proc is not None and proc.returncode is None:
-            with suppress(Exception):
-                proc.kill()
-            with suppress(Exception):
-                await asyncio.wait_for(proc.wait(), timeout=2.0)
+        if proc is not None:
+            await _terminate_process_tree(proc)
         raise
     except TimeoutError:
-        if proc is not None and proc.returncode is None:
-            with suppress(Exception):
-                proc.kill()
-            with suppress(Exception):
-                await asyncio.wait_for(proc.wait(), timeout=2.0)
+        if proc is not None:
+            await _terminate_process_tree(proc)
         elapsed = int((time.perf_counter() - t0) * 1000)
         return CommandExecResult(
             ok=False,
@@ -230,6 +255,102 @@ async def run_in_sandbox(
             duration_ms=elapsed,
             mode="degraded",
         )
+
+
+def _split_sql_statements(sql_text: str) -> list[str]:
+    """Split single-line or multi-line SQL blocks into individual statements, respecting quoted strings."""
+    stmts: list[str] = []
+    buf: list[str] = []
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(sql_text)
+    while i < n:
+        ch = sql_text[i]
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            buf.append(ch)
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+            buf.append(ch)
+        elif ch == ";" and not in_single and not in_double:
+            stmt = "".join(buf).strip()
+            if stmt:
+                stmts.append(stmt + ";")
+            buf = []
+        else:
+            buf.append(ch)
+        i += 1
+    remainder = "".join(buf).strip()
+    if remainder:
+        stmts.append(remainder)
+    return stmts
+
+
+def _parse_literal(raw: str) -> Any:
+    text = raw.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"'):
+        return text[1:-1]
+    low = text.lower()
+    if low == "true":
+        return True
+    if low == "false":
+        return False
+    if low in ("none", "null"):
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        pass
+    try:
+        return float(text)
+    except ValueError:
+        return text
+
+
+def _eval_assertion_expr(expr: str, scope: dict[str, Any]) -> tuple[bool, str]:
+    """Deterministically evaluate declarative YAML assertion expressions (fail-closed on unknown syntax)."""
+    import re
+
+    cleaned = str(expr or "").strip()
+    m = re.match(
+        r"^([A-Za-z_][A-Za-z0-9_]*)\s*(==|!=|>=|<=|>|<|not\s+contains|contains)\s*(.+)$",
+        cleaned,
+    )
+    if not m:
+        return False, f"Unsupported assertion syntax: {cleaned}"
+
+    var_name, op, rhs_raw = m.group(1), re.sub(r"\s+", " ", m.group(2).strip()), m.group(3)
+    if var_name not in scope:
+        return False, f"Unknown assertion field `{var_name}` in `{cleaned}`"
+
+    lhs = scope[var_name]
+    rhs = _parse_literal(rhs_raw)
+    try:
+        if op == "==":
+            ok = lhs == rhs
+        elif op == "!=":
+            ok = lhs != rhs
+        elif op == ">=":
+            ok = lhs is not None and lhs >= rhs
+        elif op == "<=":
+            ok = lhs is not None and lhs <= rhs
+        elif op == ">":
+            ok = lhs is not None and lhs > rhs
+        elif op == "<":
+            ok = lhs is not None and lhs < rhs
+        elif op == "contains":
+            ok = str(rhs) in str(lhs)
+        elif op == "not contains":
+            ok = str(rhs) not in str(lhs)
+        else:
+            return False, f"Unsupported operator `{op}` in `{cleaned}`"
+    except Exception as exc:
+        return False, f"Assertion `{cleaned}` evaluation error: {exc}"
+
+    if ok:
+        return True, f"Assertion OK: {cleaned} (actual={lhs!r})"
+    return False, f"Assertion failed: {cleaned} (actual={lhs!r})"
 
 
 async def execute_declarative_suite(
@@ -258,21 +379,35 @@ async def execute_declarative_suite(
             tc_ok = True
             step_logs: list[str] = []
 
+            if not steps:
+                tc_ok = False
+                step_logs.append("Testcase failed: contains zero executable steps")
+
             for step in steps:
                 step_type = str(step.get("type") or "sql").lower()
                 if step_type == "sql":
                     sql_stmt = str(step.get("query") or "").strip()
                     if not sql_stmt:
+                        tc_ok = False
+                        step_logs.append("SQL step failed: empty query")
                         continue
+                    expect_error = bool(step.get("expect_error", False))
                     try:
                         cur = conn.cursor()
-                        if ";" in sql_stmt.rstrip(";"):
-                            cur.executescript(sql_stmt)
-                            rows = []
-                        else:
-                            cur.execute(sql_stmt)
-                            rows = [dict(r) for r in cur.fetchall()] if cur.description else []
-                            conn.commit()
+                        rows: list[dict[str, Any]] = []
+                        first_value: Any = None
+                        for stmt in _split_sql_statements(sql_stmt):
+                            cur.execute(stmt)
+                            if cur.description:
+                                fetched = cur.fetchall()
+                                rows = [dict(r) for r in fetched]
+                                first_value = fetched[0][0] if fetched else None
+                        conn.commit()
+                        if expect_error:
+                            tc_ok = False
+                            step_logs.append("SQL assertion failed: expected error, but statement succeeded")
+                            continue
+
                         expect_row_count = step.get("expect_row_count")
                         if expect_row_count is not None and len(rows) != int(expect_row_count):
                             tc_ok = False
@@ -281,8 +416,20 @@ async def execute_declarative_suite(
                             )
                         else:
                             step_logs.append(f"SQL OK ({len(rows)} rows)")
+
+                        assertions = step.get("assertions")
+                        if isinstance(assertions, list):
+                            scope = {
+                                "row_count": len(rows),
+                                "first_value": first_value,
+                                "rows": rows,
+                            }
+                            for expr in assertions:
+                                a_ok, a_msg = _eval_assertion_expr(str(expr), scope)
+                                step_logs.append(a_msg)
+                                if not a_ok:
+                                    tc_ok = False
                     except Exception as exc:
-                        expect_error = bool(step.get("expect_error", False))
                         if expect_error:
                             step_logs.append(f"SQL expected error caught: {exc}")
                         else:
@@ -294,7 +441,10 @@ async def execute_declarative_suite(
                     if base_url and url.startswith("/"):
                         url = base_url.rstrip("/") + url
                     if not url.startswith(("http://", "https://")):
-                        step_logs.append("HTTP skipped (no live target endpoint configured)")
+                        tc_ok = False
+                        step_logs.append(
+                            f"HTTP step failed: target URL `{url or '(empty)'}` is not an executable http(s) endpoint and no base_url was configured"
+                        )
                         continue
                     try:
                         url = validate_outbound_url(url)
@@ -319,9 +469,24 @@ async def execute_declarative_suite(
                             )
                         else:
                             step_logs.append(f"HTTP {method} {url} -> {resp.status_code} OK")
+
+                        assertions = step.get("assertions")
+                        if isinstance(assertions, list):
+                            scope = {
+                                "status_code": resp.status_code,
+                                "body": resp.text,
+                            }
+                            for expr in assertions:
+                                a_ok, a_msg = _eval_assertion_expr(str(expr), scope)
+                                step_logs.append(a_msg)
+                                if not a_ok:
+                                    tc_ok = False
                     except Exception as exc:
                         tc_ok = False
                         step_logs.append(f"HTTP error: {exc}")
+                else:
+                    tc_ok = False
+                    step_logs.append(f"Unsupported declarative step type: `{step_type}`")
 
             if tc_ok:
                 passed += 1

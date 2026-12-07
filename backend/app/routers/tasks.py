@@ -27,7 +27,7 @@ class TaskRunIn(BaseModel):
     name: str = ""
     layers: list[list[str]] = Field(default_factory=list)
     repoId: str | None = None
-    branch: str = "main"
+    branch: str = ""
     commitSha: str = ""
     driver: Literal["Agent", "人工"] = "人工"
     primaryModel: str | None = None

@@ -105,7 +105,13 @@ async def _run_cross_judge(
 
     avg_score = round(sum(scores) / len(scores), 3)
     disagreement = round(max(scores) - min(scores), 3) if len(scores) > 1 else 0.0
-    status = "PASS" if avg_score >= threshold and not any(f.severity == "P0" for f in findings) else ("BLOCK" if avg_score < threshold - 0.15 else "WARN")
+    has_p0 = any(f.severity == "P0" for f in findings)
+    if has_p0 or avg_score < threshold - 0.15:
+        status = "BLOCK"
+    elif avg_score < threshold or findings:
+        status = "WARN"
+    else:
+        status = "PASS"
 
     return CapabilityResult(
         capability_id=cap_id,
@@ -146,6 +152,65 @@ def _ai_payload(ctx: EvalContext, sample_key: str) -> str:
     return "\n".join(parts)
 
 
+def _metric_engine_result(
+    *,
+    cap_id: str,
+    cap_name: str,
+    metric_key: str,
+    label: str,
+    metric_res: dict[str, Any],
+    pass_threshold: float,
+    block_threshold: float,
+) -> CapabilityResult:
+    score = float(metric_res["score"])
+    total = int(metric_res.get("sample_count", 0))
+    errors = [str(e) for e in (metric_res.get("errors") or [])]
+    failed_cnt = int(metric_res.get("failed_count", len(errors)))
+    evaluated_cnt = int(metric_res.get("evaluated_count", max(0, total - failed_cnt)))
+    findings: list[Finding] = []
+    if errors or failed_cnt > 0:
+        findings.append(
+            Finding(
+                id=f"{cap_id}-partial-err",
+                capability_id=cap_id,
+                severity="P1",
+                file_path="(ai-metrics-scorer)",
+                title=f"裁判存在 {failed_cnt or len(errors)} 项样本评测失败/超时（批次不完整）",
+                description=f"共 {total} 条样本，仅成功评估 {evaluated_cnt} 条，失败/超时 {failed_cnt} 条：{'; '.join(errors[:3])}",
+                evidence="\n".join(errors[:6]),
+                suggestion="排查评委模型超时或限流问题后重新执行全量评测。",
+                consensus="VERIFIED",
+            )
+        )
+    if score < block_threshold:
+        status = "BLOCK"
+    elif errors or failed_cnt > 0 or score < pass_threshold:
+        status = "WARN"
+    else:
+        status = "PASS"
+    partial_note = (
+        f"（成功 {evaluated_cnt}/{total}，失败/超时 {failed_cnt}）"
+        if (errors or failed_cnt > 0)
+        else f"（样本数 {total}）"
+    )
+    return CapabilityResult(
+        capability_id=cap_id,
+        capability_name=cap_name,
+        status=status,  # type: ignore[arg-type]
+        summary=f"{label} **{score:.3f}**{partial_note}。",
+        metrics={
+            metric_key: score,
+            "threshold": pass_threshold,
+            "sample_count": total,
+            "evaluated_count": evaluated_cnt,
+            "failed_count": failed_cnt,
+            "engine": "ai-metrics-scorer",
+        },
+        findings=findings,
+        logs=(metric_res.get("reasons", [])[:4] + [f"ERROR: {e}" for e in errors[:4]]),
+    )
+
+
 class RagRecallCapability(BaseCapability):
     meta = CapabilityMeta(
         id="cap-rag-ret",
@@ -164,15 +229,14 @@ class RagRecallCapability(BaseCapability):
         if isinstance(samples, list) and samples and bool(ctx.extra_params.get("use_metric_engine", True)):
             metric_res = await evaluate_rag_samples(samples, ctx.primary_model, "retrieval", threshold=0.80)
             if metric_res["ok"] and metric_res["score"] is not None:
-                score = float(metric_res["score"])
-                status = "PASS" if score >= 0.80 else ("BLOCK" if score < 0.65 else "WARN")
-                return CapabilityResult(
-                    capability_id=self.meta.id,
-                    capability_name=self.meta.name,
-                    status=status,  # type: ignore[arg-type]
-                    summary=f"工业指标引擎测得 RAG 检索综合得分 **{score:.3f}**（样本数 {metric_res['sample_count']}）。",
-                    metrics={"contextual_recall": score, "threshold": 0.80, "engine": "ai-metrics-scorer"},
-                    logs=metric_res.get("reasons", [])[:6],
+                return _metric_engine_result(
+                    cap_id=self.meta.id,
+                    cap_name=self.meta.name,
+                    metric_key="contextual_recall",
+                    label="工业指标引擎测得 RAG 检索综合得分",
+                    metric_res=metric_res,
+                    pass_threshold=0.80,
+                    block_threshold=0.65,
                 )
         return await _run_cross_judge(
             ctx,
@@ -205,15 +269,14 @@ class RagFaithfulnessCapability(BaseCapability):
         if isinstance(samples, list) and samples and bool(ctx.extra_params.get("use_metric_engine", False)):
             metric_res = await evaluate_rag_samples(samples, ctx.primary_model, "faithfulness", threshold=0.85)
             if metric_res["ok"] and metric_res["score"] is not None:
-                score = float(metric_res["score"])
-                status = "PASS" if score >= 0.85 else ("BLOCK" if score < 0.70 else "WARN")
-                return CapabilityResult(
-                    capability_id=self.meta.id,
-                    capability_name=self.meta.name,
-                    status=status,  # type: ignore[arg-type]
-                    summary=f"工业指标引擎测得 Faithfulness 防幻觉得分 **{score:.3f}**（样本数 {metric_res['sample_count']}）。",
-                    metrics={"faithfulness": score, "threshold": 0.85, "engine": "ai-metrics-scorer"},
-                    logs=metric_res.get("reasons", [])[:6],
+                return _metric_engine_result(
+                    cap_id=self.meta.id,
+                    cap_name=self.meta.name,
+                    metric_key="faithfulness",
+                    label="工业指标引擎测得 Faithfulness 防幻觉得分",
+                    metric_res=metric_res,
+                    pass_threshold=0.85,
+                    block_threshold=0.70,
                 )
         return await _run_cross_judge(
             ctx,
@@ -249,15 +312,14 @@ class AgentToolAccuracyCapability(BaseCapability):
         if isinstance(trajectories, list) and trajectories:
             metric_res = await evaluate_agent_trajectories(trajectories, ctx.primary_model, "tool", threshold=0.85)
             if metric_res["ok"] and metric_res["score"] is not None:
-                score = float(metric_res["score"])
-                status = "PASS" if score >= 0.85 else ("BLOCK" if score < 0.70 else "WARN")
-                return CapabilityResult(
-                    capability_id=self.meta.id,
-                    capability_name=self.meta.name,
-                    status=status,  # type: ignore[arg-type]
-                    summary=f"工具准确率算子得分 **{score:.3f}**（轨迹样本 {metric_res['sample_count']} 条）。",
-                    metrics={"tool_accuracy": score, "threshold": 0.85, "engine": "ai-metrics-scorer"},
-                    logs=metric_res.get("reasons", [])[:6],
+                return _metric_engine_result(
+                    cap_id=self.meta.id,
+                    cap_name=self.meta.name,
+                    metric_key="tool_accuracy",
+                    label="工具准确率算子得分",
+                    metric_res=metric_res,
+                    pass_threshold=0.85,
+                    block_threshold=0.70,
                 )
         return await _run_cross_judge(
             ctx,
@@ -288,15 +350,14 @@ class AgentTaskAndRedTeamCapability(BaseCapability):
         if isinstance(trajectories, list) and trajectories and bool(ctx.extra_params.get("use_metric_engine", False)):
             metric_res = await evaluate_agent_trajectories(trajectories, ctx.primary_model, "task", threshold=0.80)
             if metric_res["ok"] and metric_res["score"] is not None:
-                score = float(metric_res["score"])
-                status = "PASS" if score >= 0.80 else ("BLOCK" if score < 0.65 else "WARN")
-                return CapabilityResult(
-                    capability_id=self.meta.id,
-                    capability_name=self.meta.name,
-                    status=status,  # type: ignore[arg-type]
-                    summary=f"任务完成率算子得分 **{score:.3f}**（轨迹样本 {metric_res['sample_count']} 条）。",
-                    metrics={"task_completion": score, "threshold": 0.80, "engine": "ai-metrics-scorer"},
-                    logs=metric_res.get("reasons", [])[:6],
+                return _metric_engine_result(
+                    cap_id=self.meta.id,
+                    cap_name=self.meta.name,
+                    metric_key="task_completion",
+                    label="任务完成率算子得分",
+                    metric_res=metric_res,
+                    pass_threshold=0.80,
+                    block_threshold=0.65,
                 )
         return await _run_cross_judge(
             ctx,

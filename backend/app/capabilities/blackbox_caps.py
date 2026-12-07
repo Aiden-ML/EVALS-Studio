@@ -70,9 +70,18 @@ class EquivalencePartitionCapability(BaseCapability):
 
         parsed = extract_json_block(res["content"]) or {}
         partitions = parsed.get("partitions") if isinstance(parsed.get("partitions"), list) else []
-        covered = sum(1 for p in partitions if isinstance(p, dict) and p.get("covered", True))
         total = len(partitions)
         raw_findings = parsed.get("findings") if isinstance(parsed.get("findings"), list) else []
+        if total == 0 and not raw_findings:
+            return CapabilityResult(
+                capability_id=self.meta.id,
+                capability_name=self.meta.name,
+                status="ERROR",
+                summary="等价类裁判未产出有效划分矩阵（partitions 为空），已拒绝 fail-open 放行。",
+                metrics={"total_partitions": 0, "covered_partitions": 0, "gaps": 0},
+                logs=logs + ["Judge returned empty or missing partitions array (refused fail-open PASS)"],
+            )
+        covered = sum(1 for p in partitions if isinstance(p, dict) and p.get("covered", True))
         findings = [
             Finding(
                 id=f"eq-{i + 1}",

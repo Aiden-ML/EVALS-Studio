@@ -41,7 +41,7 @@ async def create_repo(body: RepoCreateIn, db: Session = Depends(get_db)):
     now_ms = int(time.time() * 1000)
     suffix = uuid.uuid4().hex[:6]
     repo_id = f"repo-{now_ms}-{suffix}"
-    ws = ensure_repo_workspace(repo_id)
+    ensure_repo_workspace(repo_id)
 
     branches, commits, warning = await inspect_repo(body.type, body.address)
 
@@ -51,7 +51,7 @@ async def create_repo(body: RepoCreateIn, db: Session = Depends(get_db)):
         name=body.name.strip(),
         type=body.type,
         address=body.address.strip(),
-        custom_report_dir=custom_dir or str(ws["reports"]),
+        custom_report_dir=custom_dir,
         pinned=False,
         sort_order=max_order,
         archived=False,

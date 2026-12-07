@@ -52,7 +52,7 @@ async def run_http_perf_baseline(
                 latencies_ms.append(elapsed)
                 code_key = str(resp.status_code)
                 status_counts[code_key] = status_counts.get(code_key, 0) + 1
-                if resp.status_code >= 500:
+                if resp.status_code >= 400:
                     errors.append(f"HTTP {resp.status_code}")
             except Exception as exc:
                 elapsed = (time.perf_counter() - t0) * 1000.0

@@ -46,7 +46,12 @@ class CapabilityRunOut(BaseModel):
 
 def _resolve_model_endpoint(db: Session, model_name: str | None) -> ModelEndpoint:
     if model_name:
-        row = db.query(ModelConfigDB).filter(ModelConfigDB.name == model_name).first()
+        row = (
+            db.query(ModelConfigDB)
+            .filter(ModelConfigDB.name == model_name, ModelConfigDB.enabled == True)  # noqa: E712
+            .order_by(ModelConfigDB.created_at.asc())
+            .first()
+        )
         if row:
             return ModelEndpoint(
                 name=row.name,
@@ -200,11 +205,14 @@ async def run_single_capability(
             if tpl_row
             else "# 原子能力评测报告\n\n> 仓库：{{ repo_name }} · 提交：{{ commit_sha }}\n\n{{ cross_review_findings }}\n\n{{ sandbox_results }}\n\n判定：**{{ block_status }}**"
         )
-        verdict = (
-            "BLOCK 拦截"
-            if result.status in ("BLOCK", "ERROR")
-            else ("WARN 关注" if result.status == "WARN" else "PASS 通过")
-        )
+        if result.status in ("BLOCK", "ERROR"):
+            verdict = "BLOCK 拦截"
+        elif result.status == "SKIPPED":
+            verdict = "SKIPPED 未执行"
+        elif result.status == "WARN":
+            verdict = "WARN 关注"
+        else:
+            verdict = "PASS 通过"
         models_label = " × ".join([primary_ep.name] + [c.name for c in candidate_eps])
         report_md = render_report_markdown(
             tpl_md,

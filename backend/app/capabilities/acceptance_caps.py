@@ -13,9 +13,15 @@ from .base import BaseCapability, CapabilityMeta, CapabilityResult, EvalContext,
 
 def _detect_regression_command(workdir: Path) -> tuple[list[str], Path, str] | None:
     """Detect the repository's native test suite runner command."""
-    # Python pytest under repo root or backend/
+    # Python pytest under repo root or backend/ (require actual Python test files or pytest config)
     for candidate_root in (workdir, workdir / "backend"):
-        if (candidate_root / "tests").exists() or (candidate_root / "pytest.ini").exists():
+        tests_dir = candidate_root / "tests"
+        has_py_tests = (
+            (candidate_root / "pytest.ini").exists()
+            or (candidate_root / "conftest.py").exists()
+            or (tests_dir.is_dir() and any(tests_dir.rglob("*.py")))
+        )
+        if has_py_tests:
             py_exec = sys.executable
             return [py_exec, "-m", "pytest", "-q"], candidate_root, "pytest"
 
@@ -202,9 +208,18 @@ class RequirementAcceptanceCapability(BaseCapability):
         parsed = extract_json_block(res["content"]) or {}
         criteria = parsed.get("criteria") if isinstance(parsed.get("criteria"), list) else []
         total = len(criteria)
+        if total == 0:
+            return CapabilityResult(
+                capability_id=self.meta.id,
+                capability_name=self.meta.name,
+                status="ERROR",
+                summary="需求验收裁判未产出有效验收项（criteria 为空），已拒绝 fail-open 记为 100% 通过。",
+                metrics={"criteria_total": 0, "criteria_met": 0, "criteria_missing": 0, "coverage_pct": 0.0},
+                logs=logs + ["Judge returned empty or missing criteria array (refused fail-open PASS)"],
+            )
         met = sum(1 for c in criteria if isinstance(c, dict) and str(c.get("status", "")).upper() == "MET")
         missing = sum(1 for c in criteria if isinstance(c, dict) and str(c.get("status", "")).upper() == "MISSING")
-        coverage = round((met / total) * 100, 1) if total > 0 else 100.0
+        coverage = round((met / total) * 100, 1)
 
         findings: list[Finding] = []
         for idx, c in enumerate(criteria):

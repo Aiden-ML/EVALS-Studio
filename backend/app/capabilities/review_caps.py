@@ -67,6 +67,34 @@ async def _single_reviewer_pass(
     return [], fallback_summary, None
 
 
+def _issues_semantically_match(title_a: str, desc_a: str, title_b: str, desc_b: str) -> bool:
+    """Determine whether two reviewer findings refer to the same underlying defect (not merely the same file)."""
+    from difflib import SequenceMatcher
+
+    ta = re.sub(r"[^a-z0-9\u4e00-\u9fff]+", " ", (title_a or "").lower()).strip()
+    tb = re.sub(r"[^a-z0-9\u4e00-\u9fff]+", " ", (title_b or "").lower()).strip()
+    if not ta or not tb:
+        return False
+    if ta == tb:
+        return True
+    if SequenceMatcher(None, ta, tb).ratio() >= 0.55:
+        return True
+    # Compare meaningful tokens (2+ chars, or CJK bigrams) across title + description
+    def _tokens(s: str) -> set[str]:
+        toks = set(re.findall(r"[a-z0-9_]{3,}", s.lower()))
+        cjk = "".join(re.findall(r"[\u4e00-\u9fff]+", s))
+        for i in range(max(0, len(cjk) - 1)):
+            toks.add(cjk[i : i + 2])
+        return toks
+
+    tok_a = _tokens(f"{title_a} {desc_a}")
+    tok_b = _tokens(f"{title_b} {desc_b}")
+    if not tok_a or not tok_b:
+        return False
+    overlap = len(tok_a & tok_b) / min(len(tok_a), len(tok_b))
+    return overlap >= 0.45
+
+
 class DualModelReviewCapability(BaseCapability):
     meta = CapabilityMeta(
         id="cap-dual",
@@ -100,20 +128,32 @@ class DualModelReviewCapability(BaseCapability):
                 logs=logs + [f"Reviewer A error: {err_a}", f"Reviewer B error: {err_b}"],
             )
 
+        partial_error = bool(err_a or err_b)
+        if err_a:
+            logs.append(f"Reviewer A ({reviewer_a.name}) failed: {err_a}")
+        if err_b:
+            logs.append(f"Reviewer B ({reviewer_b.name}) failed: {err_b}")
+
         findings: list[Finding] = []
-        titles_b = [str(it.get("title", "")).lower() for it in items_b]
         matched_b: set[int] = set()
 
         for idx, it in enumerate(items_a):
             title_a = str(it.get("title") or f"审阅发现 #{idx + 1}")
+            desc_a = str(it.get("description") or "")
             file_a = str(it.get("file_path") or "")
-            consensus = "DISPUTED"
-            for b_idx, tb in enumerate(titles_b):
-                file_b = str(items_b[b_idx].get("file_path") or "")
-                if (file_a and file_a == file_b) or (title_a[:6].lower() in tb):
-                    consensus = "CONSENSUS"
-                    matched_b.add(b_idx)
-                    break
+            consensus = "SINGLE" if partial_error else "DISPUTED"
+            if not partial_error:
+                for b_idx, it_b in enumerate(items_b):
+                    if b_idx in matched_b:
+                        continue
+                    file_b = str(it_b.get("file_path") or "")
+                    title_b = str(it_b.get("title") or "")
+                    desc_b = str(it_b.get("description") or "")
+                    same_scope = (not file_a or not file_b) or (file_a == file_b)
+                    if same_scope and _issues_semantically_match(title_a, desc_a, title_b, desc_b):
+                        consensus = "CONSENSUS"
+                        matched_b.add(b_idx)
+                        break
             sev = str(it.get("severity") or "P2").upper()
             if sev not in ("P0", "P1", "P2", "INFO"):
                 sev = "P2"
@@ -124,7 +164,7 @@ class DualModelReviewCapability(BaseCapability):
                     severity=sev,  # type: ignore[arg-type]
                     file_path=file_a,
                     title=title_a,
-                    description=str(it.get("description") or ""),
+                    description=desc_a,
                     evidence=f"[{reviewer_a.name}] {it.get('evidence', '')}",
                     suggestion=str(it.get("suggestion") or ""),
                     consensus=consensus,  # type: ignore[arg-type]
@@ -147,23 +187,43 @@ class DualModelReviewCapability(BaseCapability):
                     description=str(it.get("description") or ""),
                     evidence=f"[{reviewer_b.name}] {it.get('evidence', '')}",
                     suggestion=str(it.get("suggestion") or ""),
-                    consensus="DISPUTED",
+                    consensus="SINGLE" if partial_error else "DISPUTED",
                 )
             )
 
-        consensus_cnt = sum(1 for f in findings if f.consensus == "CONSENSUS")
-        total_cnt = len(findings)
-        consensus_rate = round((consensus_cnt / total_cnt) * 100, 1) if total_cnt > 0 else 100.0
-        has_blocker = any(f.severity == "P0" and f.consensus == "CONSENSUS" for f in findings)
-        status = "BLOCK" if has_blocker else ("WARN" if findings else "PASS")
+        if partial_error:
+            failed_side = reviewer_a.name if err_a else reviewer_b.name
+            failed_msg = err_a or err_b or "调用失败"
+            findings.append(
+                Finding(
+                    id="dual-partial-err",
+                    capability_id=self.meta.id,
+                    severity="P1",
+                    file_path="(dual-review)",
+                    title=f"双模型交叉审阅降级：{failed_side} 调用失败",
+                    description=f"仅完成单侧审阅（错误：{failed_msg}），无法达成双模型交叉共识。",
+                    suggestion="检查失败侧模型凭证与连通性后重新执行交叉审阅。",
+                    consensus="VERIFIED",
+                )
+            )
+
+        review_findings = [f for f in findings if f.id != "dual-partial-err"]
+        consensus_cnt = sum(1 for f in review_findings if f.consensus == "CONSENSUS")
+        total_cnt = len(review_findings)
+        consensus_rate = 0.0 if partial_error else (round((consensus_cnt / total_cnt) * 100, 1) if total_cnt > 0 else 100.0)
+        has_blocker = any(f.severity == "P0" and f.consensus == "CONSENSUS" for f in review_findings)
+        status = "BLOCK" if has_blocker else ("WARN" if (findings or partial_error) else "PASS")
 
         logs.append(f"Reviewer A ({reviewer_a.name}): {len(items_a)}; Reviewer B ({reviewer_b.name}): {len(items_b)}")
-        logs.append(f"Consensus rate: {consensus_rate}% ({consensus_cnt}/{total_cnt})")
+        logs.append(f"Consensus rate: {consensus_rate}% ({consensus_cnt}/{total_cnt}, partial_error={partial_error})")
 
-        summary = (
-            f"双模型（{reviewer_a.name} × {reviewer_b.name}）检出 {total_cnt} 项问题"
-            f"（共识 {consensus_cnt}，分歧 {total_cnt - consensus_cnt}，一致性 {consensus_rate}%）。"
-        )
+        if partial_error:
+            summary = f"双模型交叉审阅降级为单侧审阅（一侧失败，无法计入双审共识），当前发现 {total_cnt} 项。"
+        else:
+            summary = (
+                f"双模型（{reviewer_a.name} × {reviewer_b.name}）检出 {total_cnt} 项问题"
+                f"（共识 {consensus_cnt}，分歧 {total_cnt - consensus_cnt}，一致性 {consensus_rate}%）。"
+            )
         if sum_a:
             summary += f" {sum_a}"
 
@@ -409,6 +469,8 @@ class SecurityAuditCapability(BaseCapability):
         logs = ["Running industrial static security audit + auth boundary check"]
         findings: list[Finding] = []
         static_count = 0
+        static_ran = False
+        semantic_ran = False
 
         # 1. Industrial static security scanner on commit-scoped local repo snapshot
         if ctx.repo_type == "Local Git" and ctx.repo_address and Path(ctx.repo_address).exists():
@@ -436,6 +498,7 @@ class SecurityAuditCapability(BaseCapability):
                 py_target = scan_root / "backend" / "app" if (scan_root / "backend" / "app").exists() else scan_root
                 sec_res = await run_security_static_audit(py_target)
                 if sec_res["ok"]:
+                    static_ran = True
                     static_count = int(sec_res.get("total", 0))
                     logs.append(f"Static security engine found {static_count} alerts on {py_target.name}")
                     for idx, it in enumerate(sec_res["issues"][:12]):
@@ -463,6 +526,7 @@ class SecurityAuditCapability(BaseCapability):
             if err:
                 logs.append(f"Semantic security review skipped: {err}")
             else:
+                semantic_ran = True
                 for idx, it in enumerate(items):
                     sev = str(it.get("severity") or "P1").upper()
                     if sev not in ("P0", "P1", "P2", "INFO"):
@@ -481,6 +545,17 @@ class SecurityAuditCapability(BaseCapability):
                         )
                     )
 
+        if not static_ran and not semantic_ran:
+            return CapabilityResult(
+                capability_id=self.meta.id,
+                capability_name=self.meta.name,
+                status="SKIPPED",
+                summary="未提供可扫描的本地代码仓库路径或有效 Diff，未执行静态与语义安全审计。",
+                metrics={"executed": False, "static_security_alerts": 0, "total_security_findings": 0},
+                findings=[],
+                logs=logs + ["Skipped: neither static repository scan nor semantic diff review executed"],
+            )
+
         has_p0 = any(f.severity == "P0" for f in findings)
         status = "BLOCK" if has_p0 else ("WARN" if findings else "PASS")
         return CapabilityResult(
@@ -488,7 +563,11 @@ class SecurityAuditCapability(BaseCapability):
             capability_name=self.meta.name,
             status=status,  # type: ignore[arg-type]
             summary=f"安全审计完成：静态安全扫描告警 {static_count} 处，累计检出安全与鉴权风险 {len(findings)} 项。",
-            metrics={"static_security_alerts": static_count, "total_security_findings": len(findings)},
+            metrics={
+                "executed": True,
+                "static_security_alerts": static_count,
+                "total_security_findings": len(findings),
+            },
             findings=findings,
             logs=logs,
         )
@@ -568,11 +647,26 @@ class DependencyScaCapability(BaseCapability):
         skip_online = bool((ctx.extra_params.get("sca") or {}).get("offline"))
         cve_count = 0
         online_mode = False
+        osv_failed = False
         if not skip_online and deps:
             osv = await query_osv_vulnerabilities(deps)
             online_mode = bool(osv["online"])
-            if osv["error"]:
-                logs.append(osv["error"])
+            if osv["error"] or not online_mode:
+                osv_failed = True
+                err_detail = str(osv.get("error") or "OSV 在线漏洞库不可用")
+                logs.append(err_detail)
+                findings.append(
+                    Finding(
+                        id="sca-osv-unavailable",
+                        capability_id=self.meta.id,
+                        severity="P1",
+                        file_path="(osv.dev)",
+                        title="在线 CVE 漏洞库查询失败，供应链检测结果不完整",
+                        description=f"已识别 {len(deps)} 项依赖，但在线 OSV 漏洞库请求失败（{err_detail}），不能将未完成检索计为零 CVE 通过。",
+                        suggestion="请检查网络连通性或漏洞库服务可用性后重试，若需离线检查请显式配置 extraParams.sca.offline=true。",
+                        consensus="VERIFIED",
+                    )
+                )
             else:
                 logs.append(f"Queried OSV vulnerability DB for {osv['queried']} pinned packages")
             for idx, v in enumerate(osv["vulnerabilities"][:20]):
@@ -593,8 +687,12 @@ class DependencyScaCapability(BaseCapability):
 
         has_blocker = any(f.severity == "P0" for f in findings)
         has_high_cve = cve_count > 0 and any(f.id.startswith("sca-cve-") and f.severity in {"P0", "P1"} for f in findings)
-        status = "BLOCK" if (has_blocker or has_high_cve) else ("WARN" if findings else "PASS")
-        mode_label = "在线 CVE 检索" if online_mode else "静态离线供应链检查"
+        status = "BLOCK" if (has_blocker or has_high_cve) else ("WARN" if (findings or osv_failed) else "PASS")
+        mode_label = (
+            "在线 CVE 检索"
+            if online_mode
+            else ("在线漏洞库故障降级" if osv_failed else "静态离线供应链检查")
+        )
         return CapabilityResult(
             capability_id=self.meta.id,
             capability_name=self.meta.name,

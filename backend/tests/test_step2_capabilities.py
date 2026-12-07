@@ -221,7 +221,15 @@ def test_all_18_capabilities_callable_with_mocked_llm(client: TestClient, monkey
         elif "AI Evaluation Judge" in user_content:
             payload = {"score": 0.92, "summary": "指标通过", "findings": []}
         else:
-            payload = {"summary": "审查完成", "partitions": [], "boundaries": [], "scenarios": [], "testcases": [], "impacted_modules": ["order"], "findings": []}
+            payload = {
+                "summary": "审查完成",
+                "partitions": [{"class": "valid", "input_case": "amount=10", "expected": "ok", "covered": True}],
+                "boundaries": [],
+                "scenarios": [{"flow": "main", "name": "正常扣款", "steps_desc": "balance>=amount"}],
+                "testcases": [],
+                "impacted_modules": ["order"],
+                "findings": [],
+            }
         return {"ok": True, "content": json.dumps(payload, ensure_ascii=False), "reasoning": "", "latencyMs": 15, "usage": {}, "model": kwargs["model_name"], "error": None}
 
     for mod in (

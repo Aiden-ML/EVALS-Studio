@@ -177,7 +177,7 @@ def discover_project_dependencies(repo_root: Path) -> dict[str, Any]:
     """Scan a repository (up to depth 3) for Python, npm, and Go dependency manifests & lockfiles."""
     manifests_found: list[str] = []
     hygiene_issues: list[dict[str, Any]] = []
-    dedup: dict[tuple[str, str, str | None], dict[str, Any]] = {}
+    raw_deps: list[dict[str, Any]] = []
 
     if not repo_root.exists():
         return {"manifests": [], "dependencies": [], "hygiene": []}
@@ -227,10 +227,7 @@ def discover_project_dependencies(repo_root: Path) -> dict[str, Any]:
             parsed_deps = _parse_go_mod(path, rel_str)
 
         hygiene_issues.extend(parsed_hygiene)
-        for dep in parsed_deps:
-            key = (dep["ecosystem"], dep["name"].lower(), dep["version"])
-            if key not in dedup:
-                dedup[key] = dep
+        raw_deps.extend(parsed_deps)
 
     # Check missing lockfiles for manifest directories
     for pdir, langs in manifest_dirs.items():
@@ -244,8 +241,8 @@ def discover_project_dependencies(repo_root: Path) -> dict[str, Any]:
                 }
             )
 
-    # Prefer exact pinned lockfile versions over range lower-bounds in package.json / pyproject.toml
-    # when a lockfile exists in the same directory (still keeping manifest hygiene findings).
+    # Filter manifest lower-bounds BEFORE deduplication so a package.json / pyproject.toml entry
+    # in one directory can never shadow a lockfile-pinned version in the same or another directory.
     lock_ecosystems_by_dir: dict[str, set[str]] = {}
     for m_rel in manifests_found:
         m_p = Path(m_rel)
@@ -255,19 +252,21 @@ def discover_project_dependencies(repo_root: Path) -> dict[str, Any]:
         elif m_p.name == "uv.lock":
             lock_ecosystems_by_dir.setdefault(pdir, set()).add("PyPI")
 
-    filtered_deps: list[dict[str, Any]] = []
-    for dep in dedup.values():
+    dedup: dict[tuple[str, str, str | None], dict[str, Any]] = {}
+    for dep in raw_deps:
         src_p = Path(str(dep.get("source") or ""))
         pdir = str(src_p.parent)
         if src_p.name == "package.json" and "npm" in lock_ecosystems_by_dir.get(pdir, set()):
             continue
         if src_p.name == "pyproject.toml" and "PyPI" in lock_ecosystems_by_dir.get(pdir, set()):
             continue
-        filtered_deps.append(dep)
+        key = (dep["ecosystem"], dep["name"].lower(), dep["version"])
+        if key not in dedup:
+            dedup[key] = dep
 
     return {
         "manifests": sorted(set(manifests_found)),
-        "dependencies": filtered_deps,
+        "dependencies": list(dedup.values()),
         "hygiene": hygiene_issues,
     }
 
