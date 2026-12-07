@@ -254,38 +254,45 @@ def discover_project_dependencies(repo_root: Path) -> dict[str, Any]:
 async def query_osv_vulnerabilities(
     dependencies: list[dict[str, Any]],
     *,
-    timeout_sec: float = 12.0,
-    max_queries: int = 120,
+    timeout_sec: float = 15.0,
+    max_queries: int = 600,
+    batch_size: int = 150,
 ) -> dict[str, Any]:
     """
-    Query the official OSV.dev batch API for known CVEs/GHSAs across PyPI/npm/Go dependencies.
+    Query the official OSV.dev batch API in chunks for known CVEs/GHSAs across PyPI/npm/Go dependencies.
     Degrades cleanly to offline mode when network is unavailable.
     """
     queryable = [d for d in dependencies if d.get("version")][:max_queries]
     if not queryable:
         return {"online": True, "queried": 0, "vulnerabilities": [], "error": None}
 
-    payload = {
-        "queries": [
-            {
-                "version": d["version"],
-                "package": {"name": d["name"], "ecosystem": d["ecosystem"]},
-            }
-            for d in queryable
-        ]
-    }
-
+    results: list[dict[str, Any]] = []
     try:
         async with httpx.AsyncClient(timeout=timeout_sec) as client:
-            resp = await client.post(OSV_BATCH_URL, json=payload)
-            if resp.status_code != 200:
-                return {
-                    "online": False,
-                    "queried": len(queryable),
-                    "vulnerabilities": [],
-                    "error": f"OSV API 返回 HTTP {resp.status_code}",
+            for start in range(0, len(queryable), batch_size):
+                chunk = queryable[start : start + batch_size]
+                payload = {
+                    "queries": [
+                        {
+                            "version": d["version"],
+                            "package": {"name": d["name"], "ecosystem": d["ecosystem"]},
+                        }
+                        for d in chunk
+                    ]
                 }
-            body = resp.json()
+                resp = await client.post(OSV_BATCH_URL, json=payload)
+                if resp.status_code != 200:
+                    return {
+                        "online": False,
+                        "queried": len(queryable),
+                        "vulnerabilities": [],
+                        "error": f"OSV API 返回 HTTP {resp.status_code}",
+                    }
+                body = resp.json()
+                chunk_res = body.get("results") or []
+                results.extend(chunk_res)
+                if len(chunk_res) < len(chunk):
+                    results.extend([{} for _ in range(len(chunk) - len(chunk_res))])
     except Exception as exc:
         return {
             "online": False,
@@ -295,7 +302,6 @@ async def query_osv_vulnerabilities(
         }
 
     vulns_out: list[dict[str, Any]] = []
-    results = body.get("results") or []
     for dep, res in zip(queryable, results, strict=False):
         for v in res.get("vulns") or []:
             vid = str(v.get("id", "UNKNOWN"))

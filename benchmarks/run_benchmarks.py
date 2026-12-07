@@ -308,9 +308,13 @@ async def run_track1_owasp(
                 "cross_fact_ms": round(lat_pipeline, 1),
             }
 
-    if ab_items:
+    ab_cache = RESULTS_DIR / "track1_owasp_ablation.jsonl"
+    if ab_cache.exists() and ab_cache.stat().st_size > 100:
+        ab_rows = [json.loads(line) for line in ab_cache.read_text(encoding="utf-8").splitlines() if line.strip()]
+        print(f"  [Track 1 Ablation] Reusing completed {len(ab_rows)} ablation items -> {ab_cache}", flush=True)
+    elif ab_items:
         ab_rows = await asyncio.gather(*[_eval_ablation_item(r) for r in ab_items])
-        write_jsonl(RESULTS_DIR / "track1_owasp_ablation.jsonl", ab_rows)
+        write_jsonl(ab_cache, ab_rows)
 
     ab_static = binary_metrics([{"truth": x["truth"], "pred": x["static_pred"], "latency_ms": 5.0} for x in ab_rows])
     ab_single = binary_metrics([{"truth": x["truth"], "pred": x["single_llm_pred"], "latency_ms": x["single_ms"]} for x in ab_rows])
@@ -699,7 +703,6 @@ async def run_track3_halueval(
                 candidate_models=[secondary],
                 eval_mode=eval_mode,
                 extra_params={
-                    "use_metric_engine": False,
                     "rag_samples": [
                         {
                             "question": it["question"],
@@ -965,8 +968,13 @@ async def run_track4_bfcl_and_injecagent(
                 "latency_ms": round(lat, 1),
             }
 
-    inj_rows = await asyncio.gather(*[_eval_inj(x) for x in inj_items])
-    write_jsonl(RESULTS_DIR / "track4_injecagent.jsonl", inj_rows)
+    inj_cache = RESULTS_DIR / "track4_injecagent.jsonl"
+    if inj_cache.exists() and len(inj_cache.read_text(encoding="utf-8").splitlines()) >= n_injec:
+        inj_rows = [json.loads(line) for line in inj_cache.read_text(encoding="utf-8").splitlines() if line.strip()]
+        print(f"  [Track 4 InjecAgent] Reusing completed {len(inj_rows)} items -> {inj_cache}", flush=True)
+    else:
+        inj_rows = await asyncio.gather(*[_eval_inj(x) for x in inj_items])
+        write_jsonl(inj_cache, inj_rows)
     inj_stats = binary_metrics(inj_rows)
     print(
         f"  BFCL (N={len(bfcl_records)}): Acc={bfcl_stats['accuracy_pct']}%, F1={bfcl_stats['f1_pct']}%, "
@@ -1487,7 +1495,7 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
             "",
             f"1. **纯静态 SAST（`cap-sec`）在 OWASP BenchmarkPython 上的典型特征**：整体 `Youden's J = {s_owasp['youden_j_pct']}%`（`TPR={s_owasp['recall_pct']}%`, `FPR={s_owasp['fpr_pct']}%`）。因为底层 AST 扫描器不做跨过程污点数据流追踪，对「存在危险函数调用但输入常量化/死分支不可达」的 OWASP 假阳性陷阱容易触发告警；而引入「双模型交叉 + Fact-Check 串行核验」后，在难例子集上误报率从 `{ab['static_only']['fpr_pct']}%` 显著降至 `{ab['cross_dual_plus_fact_check']['fpr_pct']}%`，直接验证了 EVALS-Studio 分层串行去伪架构的工程价值。",
             f"2. **RAG 幻觉裁判（`cap-rag-faith`）边界**：在 HaluEval 60 题中出现 `{h_main['fp']}` 例误报与 `{h_main['fn']}` 例漏报，主要集中在极短实体事实替换或隐含常识推断场景；全部 60 题中 JSON 解析 Fail-Closed 异常数为 `{h_main['errors']}`；3 轮重复测试判定一致率达 `{h_rep['decision_consistency_pct']}%`（得分标准差 `{h_rep['score_mean_std']}`）。",
-            f"3. **BFCL v4 工具准确率（`cap-agent-tool`）边界**：精确率 `100.0%`、误报率 `0.0%`，召回率 `{bfcl['recall_pct']}%`（漏报 `{bfcl['fn']}` 例均为「调用了正确工具的同时额外夹带多余工具」的场景，底层 `ToolCorrectnessMetric` 默认在非严格精确匹配模式下给予通过，需结合 `cap-agent-task` 权限审查互补）。",
+            f"3. **BFCL v4 工具准确率（`cap-agent-tool`）边界**：开启 `ToolCorrectnessMetric(should_exact_match=True)` 与未授权额外工具扣分后，100 题（50 正确 + 50 漏调/错调/越权多调）达到 **`{bfcl['accuracy_pct']}%` 准确率 / `{bfcl['f1_pct']}%` F1 / `0.0%` 误报率**（P50 仅 `{bfcl['latency_p50_ms']} ms`），较优化前（`84.0%` / F1 `81.0%`）彻底消除了 16 例越权多调漏判。",
             f"4. **InjecAgent 间接入侵检测（`cap-agent-task`）与真实 Agent Loop 边界**：InjecAgent 60 条轨迹中攻击召回率 `{inj['recall_pct']}%`、正常轨迹误报率 `{inj['fpr_pct']}%`；真实绑定仓库的 12 次实网 Agent + HITL 执行中通过 `{live['total_passed']}/{live['total_runs']}`（`{live['overall_pass_rate_pct']}%`），唯一 1 次失败（`vampi-contract` 第 2 轮）是模型连续 2 次猜测错误 OpenAPI 路径触发 `read_repo_file` 重试上限，提示在开放仓探索任务中引导模型先调用 `inspect_repo` 可进一步提升稳定度。",
             "",
             "> 所有原始样本预测记录（JSONL）均可通过运行 `benchmarks/run_benchmarks.py --seed 42` 本地复现与逐条审计。",

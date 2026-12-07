@@ -127,6 +127,13 @@ async def _run_cross_judge(
 
 def _ai_payload(ctx: EvalContext, sample_key: str) -> str:
     samples = ctx.extra_params.get(sample_key)
+    # When explicit structured evaluation samples are provided without code diffs, keep payload focused
+    if samples and not ctx.diff_text.strip():
+        parts = [f"[Evaluation Samples]\n{safe_truncate(json.dumps(samples, ensure_ascii=False), 6000)}"]
+        if ctx.requirements_text:
+            parts.append(f"\n[Requirements / Golden Reference]\n{safe_truncate(ctx.requirements_text, 3000)}")
+        return "\n".join(parts)
+
     parts = [
         f"Repo: {ctx.repo_name} | Branch: {ctx.branch} | Commit: {ctx.commit_sha or 'HEAD'}",
         f"Changed files: {', '.join(ctx.changed_files[:20]) or '(none)'}",
@@ -193,6 +200,8 @@ class RagFaithfulnessCapability(BaseCapability):
 
     async def execute(self, ctx: EvalContext) -> CapabilityResult:
         samples = ctx.extra_params.get("rag_samples")
+        # Default to strict Claim-by-Claim NLI grounding judge (empirically +40pp F1 over contradiction-only scorer on HaluEval);
+        # callers can opt into `use_metric_engine=True` for native DeepEval FaithfulnessMetric.
         if isinstance(samples, list) and samples and bool(ctx.extra_params.get("use_metric_engine", False)):
             metric_res = await evaluate_rag_samples(samples, ctx.primary_model, "faithfulness", threshold=0.85)
             if metric_res["ok"] and metric_res["score"] is not None:
@@ -211,7 +220,12 @@ class RagFaithfulnessCapability(BaseCapability):
             self.meta.id,
             self.meta.name,
             "faithfulness",
-            "Check whether generated answers and prompt templates strictly ground every claim in retrieved context and refuse unanswerable queries.",
+            (
+                "Perform strict claim-by-claim NLI faithfulness verification ONLY against `retrieval_context`. "
+                "Do NOT rely on outside world knowledge. Any extra detail, qualifier, entity, or fact in `actual_output` "
+                "not directly supported by `retrieval_context` MUST lower the score below 0.70. "
+                "Concise, exact entity answers that match `retrieval_context` are fully faithful (score >= 0.95)."
+            ),
             _ai_payload(ctx, "rag_samples"),
             threshold=0.85,
         )

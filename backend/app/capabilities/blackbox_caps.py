@@ -123,6 +123,10 @@ class BoundaryValueCapability(BaseCapability):
         # 1. If a live OpenAPI schema URL or local spec + base_url is supplied, run industrial property fuzzer
         schema_url = ctx.extra_params.get("openapi_url")
         target_base_url = ctx.extra_params.get("target_base_url")
+        if not schema_url and target_base_url and ctx.repo_type == "Local Git" and ctx.repo_address:
+            discovered = discover_openapi_spec(Path(ctx.repo_address))
+            if discovered:
+                schema_url = str(discovered)
         if schema_url:
             fuzz_ran = True
             fuzz = await run_openapi_contract_fuzz(
