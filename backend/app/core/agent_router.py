@@ -97,6 +97,7 @@ class ParsedAgentIntent:
     report_template_name: str = ""
     matched_skill_names: list[str] = field(default_factory=list)
     skills_instructions: list[str] = field(default_factory=list)
+    branch: str = ""
     commit_sha: str = ""
     requirements_text: str = ""
     attachment_names: list[str] = field(default_factory=list)
@@ -120,12 +121,59 @@ def _detect_requires_evaluation(
     return False
 
 
+def _extract_mentioned_branch(text: str, available_branches: list[str]) -> str:
+    """Detect if the user explicitly named one of the repository's branches in their prompt."""
+    if not text or not available_branches:
+        return ""
+    # Prefer longest branch name first to avoid partial matches (e.g. feat/guard vs feat)
+    for b in sorted({br.strip() for br in available_branches if br and br.strip()}, key=len, reverse=True):
+        esc = re.escape(b)
+        patterns = (
+            rf"(?:分支|branch)\s*[`'\"]?{esc}[`'\"]?(?:\b|$|\s|上|的|执行|进行|做)",
+            rf"[`'\"]?{esc}[`'\"]?\s*(?:分支|branch)",
+            rf"(?:在|对|切到|切换|评测|测试|检查|回归|on)\s+[`'\"]?{esc}[`'\"]?(?:\s+上|\s|$|，|。)",
+        )
+        if any(re.search(pat, text, flags=re.IGNORECASE) for pat in patterns):
+            return b
+    return ""
+
+
+def _resolve_commit_sha_for_branch(repo: RepoDB, target_branch: str) -> str:
+    """Resolve the exact tip commit SHA for `target_branch` without substituting another branch's SHA."""
+    if repo.type == "Local Git" and repo.address and Path(repo.address).exists() and target_branch:
+        try:
+            from git import Repo as GitRepo
+
+            g_repo = GitRepo(repo.address, search_parent_directories=False)
+            try:
+                return g_repo.commit(target_branch).hexsha[:7]
+            finally:
+                g_repo.close()
+        except Exception:
+            pass
+
+    if repo.commits_json:
+        try:
+            commits = json.loads(repo.commits_json)
+            if target_branch:
+                matched = [c for c in commits if c.get("branch") == target_branch]
+                if matched:
+                    return str(matched[0].get("sha") or "")
+                return ""
+            if commits:
+                return str(commits[0].get("sha") or "")
+        except Exception:
+            pass
+    return ""
+
+
 def parse_agent_request(
     db: Session,
     *,
     user_text: str,
     repo_id: str | None = None,
     attachment_ids: list[str] | None = None,
+    explicit_branch: str = "",
     explicit_commit_sha: str = "",
 ) -> ParsedAgentIntent:
     """Deterministically parse templates, skills, commits, attachments, and execution route."""
@@ -200,20 +248,30 @@ def parse_agent_request(
     if matched_skill_names:
         notes.append(f"装载附加 Skill 规范：{', '.join('/' + n for n in matched_skill_names)}")
 
-    # 4. Extract `#<sha>` commit pin or fall back to repo's latest commit
+    # 4. Resolve target branch and exact commit SHA (never mix branch A with branch B's SHA)
+    repo = db.get(RepoDB, repo_id) if repo_id else None
+    repo_branches: list[str] = []
+    if repo and repo.branches_json:
+        with contextlib.suppress(Exception):
+            repo_branches = json.loads(repo.branches_json) or []
+
+    mentioned_branch = _extract_mentioned_branch(text, repo_branches)
+    resolved_branch = (
+        mentioned_branch
+        or (explicit_branch or "").strip()
+        or (repo_branches[0] if repo_branches else "main")
+    )
+    if mentioned_branch:
+        notes.append(f"锁定目标分支：{mentioned_branch}")
+
     sha_match = _SHA_PATTERN.search(text)
     commit_sha = explicit_commit_sha.strip() or (sha_match.group(1) if sha_match else "")
     if sha_match:
         notes.append(f"锁定目标提交快照：#{commit_sha}")
-    elif not commit_sha and repo_id:
-        repo = db.get(RepoDB, repo_id)
-        if repo and repo.commits_json:
-            try:
-                commits = json.loads(repo.commits_json)
-                if commits:
-                    commit_sha = str(commits[0].get("sha") or "")
-            except Exception:
-                pass
+    elif not commit_sha and repo is not None:
+        commit_sha = _resolve_commit_sha_for_branch(repo, resolved_branch)
+        if commit_sha:
+            notes.append(f"解析分支 `{resolved_branch}` 最新提交：#{commit_sha}")
 
     # 5. Load uploaded attachments (strictly scoped by repo_id)
     req_parts: list[str] = []
@@ -251,6 +309,7 @@ def parse_agent_request(
         report_template_name=report_tpl_name,
         matched_skill_names=matched_skill_names,
         skills_instructions=skills_instructions,
+        branch=resolved_branch,
         commit_sha=commit_sha,
         requirements_text="\n\n".join(req_parts),
         attachment_names=att_names,

@@ -771,3 +771,187 @@ def test_bug22_benchmark_cache_invalidates_on_seed_commit_or_config_change():
     assert '"_cache_meta"' in bench_src
     assert 'cached.get("_cache_meta") == run_cache_meta' in bench_src
     assert "--no-cache" in bench_src
+
+
+def test_agent_branch_main_runs_main_sha_not_feature_sha_and_matches_report(
+    client: TestClient,
+    sample_local_git_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Agent invoked on `main` (via API branch or prompt) must execute `main`'s real SHA and match report SHA."""
+    g = GitRepo(sample_local_git_repo)
+    author = Actor("Dev", "dev@example.com")
+    # Put a FAILING regression test on main, and a PASSING regression test on feature (checked out)
+    g.git.checkout("main")
+    (sample_local_git_repo / "tests").mkdir(exist_ok=True)
+    (sample_local_git_repo / "tests" / "test_branch.py").write_text(
+        "def test_main_fails():\n    assert False, 'main_commit_marker'\n",
+        encoding="utf-8",
+    )
+    g.index.add(["tests/test_branch.py"])
+    main_sha = g.index.commit("main: failing test", author=author, committer=author).hexsha[:7]
+
+    g.git.checkout("-b", "feature-pass")
+    (sample_local_git_repo / "tests" / "test_branch.py").write_text(
+        "def test_feature_passes():\n    assert True\n",
+        encoding="utf-8",
+    )
+    g.index.add(["tests/test_branch.py"])
+    feat_sha = g.index.commit("feature: passing test", author=author, committer=author).hexsha[:7]
+    g.close()
+    assert main_sha != feat_sha
+
+    repo = client.post(
+        "/api/repos",
+        json={"name": "agent-branch-check", "type": "Local Git", "address": str(sample_local_git_repo)},
+    ).json()["repo"]
+    conv = client.post("/api/conversations", json={"repoId": repo["id"], "title": "Branch Check"}).json()
+
+    tpl_resp = client.put(
+        "/api/templates/eval/etpl-branch-test",
+        json={
+            "id": "etpl-branch-test",
+            "name": "分支回归模板",
+            "tags": ["回归"],
+            "desc": "单回归验证",
+            "enabled": True,
+            "hierarchyMode": "2级",
+            "inheritChatModel": True,
+            "primaryModel": "deepseek-chat",
+            "candidateModels": ["deepseek-chat"],
+            "evalMode": "同步评测",
+            "layers": [["cap-regression"]],
+            "boundReportTemplateId": "rtpl-2",
+        },
+    )
+    assert tpl_resp.status_code == 200
+
+    async def _fake_summary(**kwargs):
+        return {
+            "ok": True,
+            "content": "汇总完成",
+            "reasoning": "",
+            "latencyMs": 5,
+            "usage": {},
+            "model": kwargs["model_name"],
+            "error": None,
+        }
+
+    monkeypatch.setattr("app.routers.agent.chat_completion", _fake_summary)
+
+    # Test BOTH: (1) API passes branch="main", and (2) browser sends default branch="feature-pass" while prompt names "main 分支"
+    for req_branch, msg in (
+        ("main", "@分支回归模板"),
+        ("feature-pass", "在 main 分支上执行 @分支回归模板"),
+    ):
+        with client.stream(
+            "POST",
+            "/api/agent/chat/stream",
+            json={
+                "conversationId": conv["id"],
+                "repoId": repo["id"],
+                "branch": req_branch,
+                "commitSha": "",
+                "message": msg,
+            },
+        ) as resp:
+            assert resp.status_code == 200
+            raw_sse = "".join(resp.iter_text())
+
+        done_payload = None
+        for block in raw_sse.split("\n\n"):
+            if block.startswith("event: done"):
+                for line in block.splitlines():
+                    if line.startswith("data: "):
+                        done_payload = json.loads(line.removeprefix("data: "))
+        assert done_payload is not None
+        task_out = done_payload["task"]
+        assert task_out["branch"] == "main"
+        assert task_out["commitSha"] == main_sha
+        assert task_out["commitSha"] != feat_sha
+        # Must actually execute main's FAILING test (BLOCK / 异常), NOT feature-pass's PASS!
+        assert task_out["status"] == "异常"
+        assert task_out["gate"] == "BLOCK"
+        assert main_sha in task_out["reportMarkdown"]
+        assert feat_sha not in task_out["reportMarkdown"]
+
+
+@pytest.mark.asyncio
+async def test_mixed_lint_pass_and_regression_skipped_never_shows_pass_across_all_templates(
+    client: TestClient,
+    sample_local_git_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Static PASS + Regression SKIPPED must NEVER report PASS across rtpl-1, rtpl-2 (版本全量验收报告), or custom templates."""
+    from app.models_db import ReportTemplateDB
+    from app.routers.agent import _build_report_card
+
+    repo = client.post(
+        "/api/repos",
+        json={"name": "skip-tpl-invariance", "type": "Local Git", "address": str(sample_local_git_repo)},
+    ).json()["repo"]
+
+    async def _mixed_caps(cid: str, ctx, timeout_sec: float = 120.0):
+        if cid == "cap-regression":
+            return CapabilityResult(
+                capability_id=cid,
+                capability_name="存量测试沙箱回归",
+                status="SKIPPED",
+                summary="未在仓库中探测到标准存量测试套件。",
+            )
+        return CapabilityResult(
+            capability_id=cid,
+            capability_name="代码规范与死代码",
+            status="PASS",
+            summary="静态检查通过。",
+        )
+
+    monkeypatch.setattr("app.core.orchestrator.execute_capability", _mixed_caps)
+
+    sf = _get_session_factory()
+    # Add a custom template intentionally omitting {{ block_status }}
+    db = sf()
+    try:
+        db.add(
+            ReportTemplateDB(
+                id="rtpl-custom-no-gate",
+                name="无门禁占位符自定义模板",
+                tags_json="[]",
+                enabled=True,
+                markdown="# 自定义报告\n\n仓库：{{ repo_name }} · 提交：{{ commit_sha }}\n\n{{ sandbox_results }}",
+                created_at=999999,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    for tpl_id in ("rtpl-2", "rtpl-1", "rtpl-custom-no-gate"):
+        db = sf()
+        try:
+            row = create_orchestrated_task_record(
+                db,
+                name=f"Mixed Skip ({tpl_id})",
+                layers=[["cap-lint", "cap-regression"]],
+                repo_id=repo["id"],
+                report_template_id=tpl_id,
+                fail_fast=False,
+            )
+            tid = row.id
+        finally:
+            db.close()
+
+        out = await run_orchestrated_task(tid, session_factory=sf)
+        assert out is not None
+        assert out["status"] == "异常", f"{tpl_id}: mixed skipped task must not be 已通过"
+        assert out["gate"] == "WARN", f"{tpl_id}: gate must be WARN"
+        assert out["skippedCapabilities"] == ["存量测试沙箱回归"]
+        assert "**WARN**" in out["reportMarkdown"], f"{tpl_id}: report must record WARN gate"
+        assert "**PASS**" not in out["reportMarkdown"]
+        assert "存量测试沙箱回归" in out["reportMarkdown"]
+
+        card = _build_report_card(out)
+        assert card is not None
+        assert card["verdict"] == "WARN 关注", f"{tpl_id}: report card must not show PASS"
+        assert "未执行项：存量测试沙箱回归" in card["summary"]
+

@@ -186,6 +186,8 @@ export interface TaskRecord {
   reportPath?: string | null;
   canResume?: boolean;
   failFast?: boolean;
+  gate?: string | null;
+  skippedCapabilities?: string[];
 }
 
 export interface ModelConfig {

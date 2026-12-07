@@ -117,32 +117,51 @@ def _build_report_card(task_out: dict[str, Any] | None) -> dict[str, Any] | None
     if not task_out:
         return None
     status = str(task_out.get("status") or "已通过")
+    gate = str(task_out.get("gate") or "").strip()
     report_md = str(task_out.get("reportMarkdown") or "")
     stages = task_out.get("stages") or []
     all_items = [it for st in stages for it in (st.get("items") or [])]
+
+    skipped_caps: list[str] = list(task_out.get("skippedCapabilities") or [])
+    if not skipped_caps and all_items:
+        skipped_caps = [
+            str(it.get("name") or it.get("id") or "未命名能力")
+            for it in all_items
+            if str(it.get("duration") or "").startswith("SKIPPED")
+        ]
     all_skipped = bool(all_items) and all(
         str(it.get("duration") or "").startswith("SKIPPED") for it in all_items
     )
     is_cancelled = (
-        "CANCELLED" in report_md
+        gate == "CANCELLED"
+        or "CANCELLED" in report_md
         or any("任务已被用户手动中止" in str(lg.get("text") or "") for lg in (task_out.get("logs") or []))
     )
+
+    # Derive verdict strictly from structured gate & execution results — never dependent on report template text.
     if is_cancelled:
         verdict = "CANCELLED 已中止"
-    elif all_skipped or "**SKIPPED**" in report_md:
+    elif gate == "SKIPPED" or all_skipped:
         verdict = "SKIPPED 未执行"
+    elif gate.startswith("BLOCK"):
+        verdict = "BLOCK 拦截"
+    elif gate == "WARN" or bool(skipped_caps):
+        verdict = "WARN 关注"
     elif status == "异常":
         verdict = "BLOCK 拦截"
-    elif "**WARN**" in report_md:
-        verdict = "WARN 关注"
     else:
         verdict = "PASS 通过"
 
     cap_count = len(all_items)
+    skip_prefix = (
+        f"未执行项：{'、'.join(skipped_caps)}（跳过未验证，不可视为全量通过）；"
+        if skipped_caps
+        else ""
+    )
     return {
         "title": str(task_out.get("name") or "自动化评测报告"),
         "summary": (
-            f"共完成 {len(stages)} 阶段 / {cap_count} 项原子能力评测，"
+            f"{skip_prefix}共完成 {len(stages)} 阶段 / {cap_count} 项原子能力评测，"
             f"报告已落盘至 {task_out.get('reportPath') or task_out.get('savePath') or '本地目录'}。点击查看完整报告与日志。"
         ),
         "verdict": verdict,
@@ -213,8 +232,10 @@ async def stream_agent_chat(body: AgentChatIn, db: Session = Depends(get_db)):
         user_text=body.message,
         repo_id=repo.id if repo else resolved_repo_id,
         attachment_ids=body.attachmentIds,
+        explicit_branch=branch,
         explicit_commit_sha=body.commitSha,
     )
+    branch = intent.branch or branch
 
     tpl = intent.matched_eval_template
     requested_model = (
