@@ -244,9 +244,30 @@ def discover_project_dependencies(repo_root: Path) -> dict[str, Any]:
                 }
             )
 
+    # Prefer exact pinned lockfile versions over range lower-bounds in package.json / pyproject.toml
+    # when a lockfile exists in the same directory (still keeping manifest hygiene findings).
+    lock_ecosystems_by_dir: dict[str, set[str]] = {}
+    for m_rel in manifests_found:
+        m_p = Path(m_rel)
+        pdir = str(m_p.parent)
+        if m_p.name == "package-lock.json":
+            lock_ecosystems_by_dir.setdefault(pdir, set()).add("npm")
+        elif m_p.name == "uv.lock":
+            lock_ecosystems_by_dir.setdefault(pdir, set()).add("PyPI")
+
+    filtered_deps: list[dict[str, Any]] = []
+    for dep in dedup.values():
+        src_p = Path(str(dep.get("source") or ""))
+        pdir = str(src_p.parent)
+        if src_p.name == "package.json" and "npm" in lock_ecosystems_by_dir.get(pdir, set()):
+            continue
+        if src_p.name == "pyproject.toml" and "PyPI" in lock_ecosystems_by_dir.get(pdir, set()):
+            continue
+        filtered_deps.append(dep)
+
     return {
         "manifests": sorted(set(manifests_found)),
-        "dependencies": list(dedup.values()),
+        "dependencies": filtered_deps,
         "hygiene": hygiene_issues,
     }
 
