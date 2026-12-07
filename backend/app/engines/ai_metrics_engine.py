@@ -79,7 +79,6 @@ async def evaluate_rag_samples(
     - metric_kind='faithfulness': Faithfulness + AnswerRelevancy
     """
     from deepeval.metrics import (
-        AnswerRelevancyMetric,
         ContextualPrecisionMetric,
         ContextualRecallMetric,
         FaithfulnessMetric,
@@ -110,9 +109,9 @@ async def evaluate_rag_samples(
                 ContextualPrecisionMetric(threshold=threshold, model=judge, include_reason=True, async_mode=True),
             ]
         else:
+            # Faithfulness must NOT be diluted by AnswerRelevancy when evaluating hallucinations.
             metrics = [
                 FaithfulnessMetric(threshold=threshold, model=judge, include_reason=True, async_mode=True),
-                AnswerRelevancyMetric(threshold=threshold, model=judge, include_reason=True, async_mode=True),
             ]
 
         for metric in metrics:
@@ -175,14 +174,31 @@ async def evaluate_agent_trajectories(
         )
 
         metric = (
-            ToolCorrectnessMetric(threshold=threshold, model=judge, include_reason=True)
+            ToolCorrectnessMetric(
+                threshold=threshold,
+                model=judge,
+                include_reason=True,
+                should_exact_match=True,
+            )
             if metric_kind == "tool"
             else TaskCompletionMetric(threshold=threshold, model=judge, include_reason=True, async_mode=True)
         )
         try:
             await metric.a_measure(tc)
             if metric.score is not None:
-                scores.append(float(metric.score))
+                raw_score = float(metric.score)
+                # Enforce strict unexpected/unauthorized tool penalty even when expected tools were also called
+                if metric_kind == "tool":
+                    exp_names = {t.name for t in expected if t.name}
+                    got_names = {t.name for t in called if t.name}
+                    extra_tools = got_names - exp_names
+                    if extra_tools and raw_score >= threshold:
+                        precision = len(exp_names & got_names) / max(1, len(got_names))
+                        recall = len(exp_names & got_names) / max(1, len(exp_names))
+                        f1 = (2 * precision * recall / (precision + recall)) if (precision + recall) else 0.0
+                        raw_score = min(raw_score, round(f1, 3))
+                        reasons.append(f"Detected unexpected/unauthorized extra tool call(s): {sorted(extra_tools)}")
+                scores.append(raw_score)
             if metric.reason:
                 reasons.append(str(metric.reason))
         except Exception as exc:

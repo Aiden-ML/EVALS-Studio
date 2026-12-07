@@ -27,14 +27,34 @@ def discover_openapi_spec(repo_dir: Path | None) -> Path | None:
         "openapi.yml",
         "swagger.json",
         "swagger.yaml",
+        "swagger.yml",
         "docs/openapi.json",
         "docs/openapi.yaml",
+        "docs/openapi.yml",
         "api/openapi.yaml",
+        "api/openapi.yml",
+        "openapi_specs/openapi3.yml",
+        "openapi_specs/openapi3.yaml",
     ]
     for rel in candidates:
         p = repo_dir / rel
         if p.exists() and p.is_file():
             return p
+
+    # Shallow discovery (depth <= 3) for non-standard spec filenames such as openapi_specs/openapi3.yml
+    ignore_dirs = {".git", "node_modules", ".venv", "venv", "dist", "build", "__pycache__"}
+    for path in sorted(repo_dir.rglob("*")):
+        if any(part in ignore_dirs for part in path.parts):
+            continue
+        try:
+            rel_parts = path.relative_to(repo_dir).parts
+        except ValueError:
+            continue
+        if len(rel_parts) > 3 or not path.is_file():
+            continue
+        lower = path.name.lower()
+        if path.suffix.lower() in {".yml", ".yaml", ".json"} and ("openapi" in lower or "swagger" in lower):
+            return path
     return None
 
 
