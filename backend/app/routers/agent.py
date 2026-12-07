@@ -6,7 +6,7 @@ import time
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
@@ -14,9 +14,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..capabilities.base import ModelEndpoint
+from ..capabilities.registry import get_capability
 from ..config import settings
 from ..core.agent_router import parse_agent_request
 from ..core.guardrails import safe_truncate
+from ..core.hitl_manager import hitl_manager
 from ..database import get_db
 from ..engines.agent_loop_engine import (
     EvalAgentDeps,
@@ -38,6 +40,18 @@ class AgentChatIn(BaseModel):
     attachmentsMeta: list[dict[str, Any]] = Field(default_factory=list)
     branch: str = ""
     commitSha: str = ""
+    requireApproval: bool = False
+
+
+class SteeringEnqueueIn(BaseModel):
+    message: str
+
+
+class ApprovalDecisionIn(BaseModel):
+    approvalId: str
+    decision: Literal["approve", "reject"]
+    note: str = ""
+    editedLayers: list[list[str]] | None = None
 
 
 def _sse_frame(event: str, payload: dict[str, Any]) -> str:
@@ -204,6 +218,13 @@ async def stream_agent_chat(body: AgentChatIn, db: Session = Depends(get_db)):
                     final_task_out = data["task"]
             out_queue.put_nowait((ev, data))
 
+        run_session = hitl_manager.start_session(
+            conversation_id=body.conversationId,
+            require_approval=body.requireApproval,
+            emit=_emit,
+        )
+        run_id = run_session.run_id
+
         deps = EvalAgentDeps(
             session_factory=session_factory,
             repo_id=repo.id if repo else (resolved_repo_id or "adhoc"),
@@ -220,6 +241,8 @@ async def stream_agent_chat(body: AgentChatIn, db: Session = Depends(get_db)):
             attachment_ids=body.attachmentIds,
             skills_instructions=intent.skills_instructions,
             requires_evaluation=intent.requires_evaluation,
+            run_id=run_id,
+            require_approval=body.requireApproval,
             emit=_emit,
         )
 
@@ -233,54 +256,95 @@ async def stream_agent_chat(body: AgentChatIn, db: Session = Depends(get_db)):
                 answer_md = ""
                 if intent.route_mode == "fixed_template" and tpl is not None:
                     # ---- PATH A: Deterministic Fixed-Template Execution ----
-                    _emit(
-                        "thinking",
-                        {
-                            "delta": (
-                                f"[固定编排] 严格按模板「{tpl.name}」顺序启动 {len(tpl.layers)} 阶段流水线，"
-                                f"主控模型 {primary_ep.name}，输出模板「{intent.report_template_name or tpl.bound_report_template_id}」。\n"
-                            )
-                        },
-                    )
-                    final_task_out = await execute_pipeline_with_live_bridge(
-                        deps,
-                        layers=tpl.layers,
-                        task_name=f"{tpl.name} · Agent 执行",
-                        report_template_id=intent.report_template_id,
-                        eval_mode=tpl.eval_mode,
-                        fail_fast=False,
-                    )
-                    # Synthesize concise grounded summary via LLM (falls back cleanly to report excerpt)
-                    report_md = str((final_task_out or {}).get("reportMarkdown") or "")
-                    llm_res = await chat_completion(
-                        model_name=primary_ep.name,
-                        provider=primary_ep.provider,
-                        api_key=primary_ep.api_key,
-                        base_url=primary_ep.base_url,
-                        messages=[
-                            {
-                                "role": "system",
-                                "content": "你是 EVALS-Studio 评测总结助手。请仅基于下方真实评测报告输出简洁、客观的中文 Markdown 核心结论与优先修复建议，严禁编造未出现的缺陷。",
-                            },
-                            {
-                                "role": "user",
-                                "content": f"用户指令：{body.message}\n\n真实评测报告：\n{safe_truncate(report_md, 5000)}",
-                            },
-                        ],
-                        temperature=0.15,
-                        max_tokens=2048,
-                    )
-                    if llm_res["ok"] and llm_res["content"].strip():
-                        if llm_res.get("reasoning"):
-                            _emit("thinking", {"delta": f"\n[模型归纳思考]\n{safe_truncate(llm_res['reasoning'], 1200)}\n"})
-                        answer_md = llm_res["content"].strip()
-                    else:
-                        answer_md = (
-                            f"已按固定模板 **「{tpl.name}」** 完成真实分层评测（最终状态：**{(final_task_out or {}).get('status', '已完成')}**）。\n\n"
-                            f"{safe_truncate(report_md, 2400)}"
+                    effective_layers = tpl.layers
+                    approval_rejected_note = ""
+                    if body.requireApproval:
+                        _emit(
+                            "thinking",
+                            {"delta": f"[人工审批门禁] 等待人工确认固定模板「{tpl.name}」执行计划...\n"},
                         )
+                        gate = await hitl_manager.request_approval(
+                            run_id,
+                            action_type="run_eval_pipeline",
+                            title=f"{tpl.name} · 固定模板执行审批",
+                            summary=f"计划按固定模板启动 {len(tpl.layers)} 阶段 / {sum(len(x) for x in tpl.layers)} 项原子能力",
+                            payload={
+                                "layers": tpl.layers,
+                                "taskName": f"{tpl.name} · Agent 执行",
+                                "evalMode": tpl.eval_mode,
+                                "failFast": False,
+                                "reportTemplateId": intent.report_template_id,
+                            },
+                        )
+                        if gate.status == "cancelled":
+                            raise asyncio.CancelledError("人工中止了本次固定模板执行")
+                        if gate.status != "approved":
+                            approval_rejected_note = gate.decision_note or "人工驳回本次执行计划"
+                        elif gate.edited_layers:
+                            effective_layers = gate.edited_layers
+
+                    if approval_rejected_note:
+                        answer_md = f"已根据人工审批意见取消执行模板 **「{tpl.name}」**。\n\n- 驳回原因：{approval_rejected_note}"
+                    else:
+                        _emit(
+                            "thinking",
+                            {
+                                "delta": (
+                                    f"[固定编排] 严格按模板「{tpl.name}」顺序启动 {len(effective_layers)} 阶段流水线，"
+                                    f"主控模型 {primary_ep.name}，输出模板「{intent.report_template_name or tpl.bound_report_template_id}」。\n"
+                                )
+                            },
+                        )
+                        final_task_out = await execute_pipeline_with_live_bridge(
+                            deps,
+                            layers=effective_layers,
+                            task_name=f"{tpl.name} · Agent 执行",
+                            report_template_id=intent.report_template_id,
+                            eval_mode=tpl.eval_mode,
+                            fail_fast=False,
+                        )
+                        if hitl_manager.is_cancelled(run_id):
+                            raise asyncio.CancelledError("Agent run cancelled by user")
+
+                        queued_notes = hitl_manager.drain_queued_messages(run_id)
+                        extra_steering = hitl_manager.format_steering_injection(queued_notes)
+                        if queued_notes:
+                            _emit(
+                                "thinking",
+                                {"delta": f"\n[人机队列] 已在总结阶段注入 {len(queued_notes)} 条人工补充指令。\n"},
+                            )
+
+                        # Synthesize concise grounded summary via LLM (falls back cleanly to report excerpt)
+                        report_md = str((final_task_out or {}).get("reportMarkdown") or "")
+                        llm_res = await chat_completion(
+                            model_name=primary_ep.name,
+                            provider=primary_ep.provider,
+                            api_key=primary_ep.api_key,
+                            base_url=primary_ep.base_url,
+                            messages=[
+                                {
+                                    "role": "system",
+                                    "content": "你是 EVALS-Studio 评测总结助手。请仅基于下方真实评测报告输出简洁、客观的中文 Markdown 核心结论与优先修复建议，严禁编造未出现的缺陷。",
+                                },
+                                {
+                                    "role": "user",
+                                    "content": f"用户指令：{body.message}{extra_steering}\n\n真实评测报告：\n{safe_truncate(report_md, 5000)}",
+                                },
+                            ],
+                            temperature=0.15,
+                            max_tokens=2048,
+                        )
+                        if llm_res["ok"] and llm_res["content"].strip():
+                            if llm_res.get("reasoning"):
+                                _emit("thinking", {"delta": f"\n[模型归纳思考]\n{safe_truncate(llm_res['reasoning'], 1200)}\n"})
+                            answer_md = llm_res["content"].strip()
+                        else:
+                            answer_md = (
+                                f"已按固定模板 **「{tpl.name}」** 完成真实分层评测（最终状态：**{(final_task_out or {}).get('status', '已完成')}**）。\n\n"
+                                f"{safe_truncate(report_md, 2400)}"
+                            )
                 else:
-                    # ---- PATH B: Typed Autonomous Agent Loop (with Completion Verifier) ----
+                    # ---- PATH B: Typed Autonomous Agent Loop (with Completion Verifier + HITL Queue) ----
                     _emit(
                         "thinking",
                         {"delta": f"[Agent 循环] 使用模型 {primary_ep.name} 启动强类型工具决策循环...\n"},
@@ -323,16 +387,42 @@ async def stream_agent_chat(body: AgentChatIn, db: Session = Depends(get_db)):
                     assistant_msg=final_agent_msg,
                     new_title=auto_title,
                 )
+                hitl_manager.finish_session(run_id, "completed")
                 _emit(
                     "done",
                     {
+                        "runId": run_id,
                         "userMessage": user_msg_dict,
                         "assistantMessage": final_agent_msg,
                         "task": final_task_out,
                         "conversationTitle": auto_title,
                         "routeMode": intent.route_mode,
+                        "queue": run_session.queue_snapshot(),
                     },
                 )
+            except asyncio.CancelledError:
+                elapsed_sec = round(time.perf_counter() - t0, 1)
+                cancel_msg: dict[str, Any] = {
+                    "id": agent_msg_id,
+                    "role": "agent",
+                    "content": "> ⏹️ 本次 Agent 执行已由人工中止。",
+                    "isStreaming": False,
+                    "thinking": "".join(thinking_chunks).strip() or None,
+                    "thinkingDuration": f"{elapsed_sec}s",
+                    "thinkingExpanded": False,
+                    "pixelStates": latest_pixels or None,
+                    "stages": latest_stages or None,
+                    "reportCard": _build_report_card(final_task_out),
+                }
+                _persist_conversation_messages(
+                    session_factory,
+                    body.conversationId,
+                    user_msg=user_msg_dict,
+                    assistant_msg=cancel_msg,
+                    new_title=auto_title,
+                )
+                hitl_manager.finish_session(run_id, "cancelled")
+                _emit("cancelled", {"runId": run_id, "assistantMessage": cancel_msg})
             except Exception as exc:
                 err_text = f"Agent 执行失败：{exc}"
                 elapsed_sec = round(time.perf_counter() - t0, 1)
@@ -355,7 +445,8 @@ async def stream_agent_chat(body: AgentChatIn, db: Session = Depends(get_db)):
                     assistant_msg=err_msg,
                     new_title=auto_title,
                 )
-                _emit("error", {"error": err_text, "assistantMessage": err_msg})
+                hitl_manager.finish_session(run_id, "failed")
+                _emit("error", {"runId": run_id, "error": err_text, "assistantMessage": err_msg})
             finally:
                 out_queue.put_nowait(None)
 
@@ -364,6 +455,8 @@ async def stream_agent_chat(body: AgentChatIn, db: Session = Depends(get_db)):
             yield _sse_frame(
                 "init",
                 {
+                    "runId": run_id,
+                    "requireApproval": body.requireApproval,
                     "userMessage": user_msg_dict,
                     "agentMessageId": agent_msg_id,
                     "routeMode": intent.route_mode,
@@ -378,7 +471,10 @@ async def stream_agent_chat(body: AgentChatIn, db: Session = Depends(get_db)):
                 yield _sse_frame(ev, data)
         finally:
             if not worker_task.done():
+                hitl_manager.cancel_run(run_id)
                 worker_task.cancel()
+            elif run_session.status in {"running", "waiting_approval"}:
+                hitl_manager.finish_session(run_id, "completed")
 
     return StreamingResponse(
         _sse_generator(),
@@ -389,3 +485,72 @@ async def stream_agent_chat(body: AgentChatIn, db: Session = Depends(get_db)):
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@router.get("/runs/{run_id}")
+def get_agent_run_status(run_id: str):
+    """Inspect active or recently completed Agent HITL session state."""
+    sess = hitl_manager.get_session(run_id)
+    if not sess:
+        raise HTTPException(status_code=404, detail="未找到对应的 Agent 运行会话")
+    return sess.to_dict()
+
+
+@router.post("/runs/{run_id}/queue")
+def enqueue_agent_steering_message(run_id: str, body: SteeringEnqueueIn):
+    """Enqueue a mid-run human steering message into the active Agent session."""
+    try:
+        item = hitl_manager.enqueue_message(run_id, body.message)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    sess = hitl_manager.get_session(run_id)
+    return {"item": item.to_dict(), "queue": sess.queue_snapshot() if sess else []}
+
+
+@router.delete("/runs/{run_id}/queue/{item_id}")
+def withdraw_agent_steering_message(run_id: str, item_id: str):
+    """Withdraw a queued human message before the Agent consumes it."""
+    try:
+        removed = hitl_manager.withdraw_message(run_id, item_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if not removed:
+        raise HTTPException(status_code=400, detail="该消息不存在或已被 Agent 注入消费")
+    sess = hitl_manager.get_session(run_id)
+    return {"ok": True, "queue": sess.queue_snapshot() if sess else []}
+
+
+@router.post("/runs/{run_id}/approval")
+def resolve_agent_approval(run_id: str, body: ApprovalDecisionIn):
+    """Approve (optionally with edited layers) or reject a paused HITL approval gate."""
+    cleaned_layers: list[list[str]] | None = None
+    if body.editedLayers is not None:
+        cleaned_layers = [[c.strip() for c in ly if c and c.strip()] for ly in body.editedLayers if ly]
+        cleaned_layers = [ly for ly in cleaned_layers if ly]
+        invalid = [c for ly in cleaned_layers for c in ly if get_capability(c) is None]
+        if invalid:
+            raise HTTPException(status_code=400, detail=f"包含未注册的能力 ID: {', '.join(sorted(set(invalid)))}")
+    try:
+        gate = hitl_manager.resolve_approval(
+            run_id,
+            approval_id=body.approvalId,
+            decision=body.decision,
+            note=body.note,
+            edited_layers=cleaned_layers,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return gate.to_dict()
+
+
+@router.post("/runs/{run_id}/cancel")
+def cancel_agent_run(run_id: str):
+    """Gracefully cancel an active Agent run, its pending approval, and any bridged pipeline."""
+    ok = hitl_manager.cancel_run(run_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="未找到对应的 Agent 运行会话")
+    return {"ok": True, "runId": run_id}

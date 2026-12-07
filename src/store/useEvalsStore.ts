@@ -59,6 +59,33 @@ export interface ChatMessage {
   };
 }
 
+export interface SteeringQueueItem {
+  id: string;
+  content: string;
+  createdAt: number;
+  status: 'queued' | 'consumed' | 'cancelled';
+  consumedAt?: number | null;
+}
+
+export interface PendingApprovalGate {
+  id: string;
+  runId: string;
+  actionType: string;
+  title: string;
+  summary: string;
+  payload: {
+    layers?: string[][];
+    taskName?: string;
+    evalMode?: string;
+    failFast?: boolean;
+    reportTemplateId?: string;
+  };
+  createdAt: number;
+  status: 'pending' | 'approved' | 'rejected' | 'timeout' | 'cancelled';
+  decisionNote?: string;
+  editedLayers?: string[][] | null;
+}
+
 export interface Conversation {
   id: string;
   repoId: string;
@@ -246,6 +273,22 @@ interface EvalsState {
   toggleMessageStage: (convId: string, msgId: string, stageId: string) => void;
   sendAgentMessage: (text: string, attachments: AttachmentItem[]) => void;
 
+  // Agent HITL Steering Queue & Approval Gate State
+  agentRequireApproval: boolean;
+  toggleAgentRequireApproval: () => void;
+  activeAgentRunId: string | null;
+  activeAgentConvId: string | null;
+  agentSteeringQueue: SteeringQueueItem[];
+  pendingAgentApproval: PendingApprovalGate | null;
+  enqueueAgentSteering: (message: string) => Promise<boolean>;
+  withdrawAgentSteering: (itemId: string) => Promise<void>;
+  resolveAgentApproval: (
+    decision: 'approve' | 'reject',
+    note?: string,
+    editedLayers?: string[][]
+  ) => Promise<void>;
+  cancelActiveAgentRun: () => Promise<void>;
+
   // Autonomous Orchestration State (persisted seamlessly across dual-track switches!)
   autoHierarchyMode: '2级' | '3级' | '4级' | '自定义';
   setAutoHierarchyMode: (m: '2级' | '3级' | '4级' | '自定义') => void;
@@ -321,6 +364,7 @@ interface EvalsState {
 }
 
 const _activeTaskStreams = new Map<string, EventSource>();
+let _activeAgentAbort: AbortController | null = null;
 
 function closeTaskStream(taskId: string) {
   const es = _activeTaskStreams.get(taskId);
@@ -673,7 +717,76 @@ export const useEvalsStore = create<EvalsState>((set, get) => ({
       ),
     })),
 
-  /** Real hybrid-routed Agent execution over SSE (L1 deterministic templates + typed Agent loop + Step 3 orchestrator) */
+  agentRequireApproval: false,
+  toggleAgentRequireApproval: () =>
+    set((s) => ({ agentRequireApproval: !s.agentRequireApproval })),
+  activeAgentRunId: null,
+  activeAgentConvId: null,
+  agentSteeringQueue: [],
+  pendingAgentApproval: null,
+
+  enqueueAgentSteering: async (message) => {
+    const runId = get().activeAgentRunId;
+    const trimmed = message.trim();
+    if (!runId || !trimmed) return false;
+    try {
+      const res = await api.enqueueAgentSteering(runId, trimmed);
+      set({
+        agentSteeringQueue: (res.queue as unknown as SteeringQueueItem[]) || get().agentSteeringQueue,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  },
+
+  withdrawAgentSteering: async (itemId) => {
+    const runId = get().activeAgentRunId;
+    if (!runId) return;
+    try {
+      const res = await api.withdrawAgentSteering(runId, itemId);
+      set({
+        agentSteeringQueue: (res.queue as unknown as SteeringQueueItem[]) || get().agentSteeringQueue,
+      });
+    } catch {
+      // ignore if already consumed
+    }
+  },
+
+  resolveAgentApproval: async (decision, note = '', editedLayers) => {
+    const runId = get().activeAgentRunId;
+    const pending = get().pendingAgentApproval;
+    if (!runId || !pending) return;
+    try {
+      await api.resolveAgentApproval(runId, {
+        approvalId: pending.id,
+        decision,
+        note,
+        editedLayers,
+      });
+      set({ pendingAgentApproval: null });
+    } catch {
+      // backend SSE will reconcile
+    }
+  },
+
+  cancelActiveAgentRun: async () => {
+    const runId = get().activeAgentRunId;
+    if (runId) {
+      await api.cancelAgentRun(runId).catch(() => {});
+    }
+    if (_activeAgentAbort) {
+      _activeAgentAbort.abort();
+      _activeAgentAbort = null;
+    }
+    set({
+      activeAgentRunId: null,
+      activeAgentConvId: null,
+      pendingAgentApproval: null,
+    });
+  },
+
+  /** Real hybrid-routed Agent execution over SSE (L1 deterministic templates + typed Agent loop + HITL Queue) */
   sendAgentMessage: (text, attachments) => {
     const run = async () => {
       let state = get();
@@ -717,6 +830,10 @@ export const useEvalsStore = create<EvalsState>((set, get) => ({
       };
 
       set((s) => ({
+        activeAgentConvId: convId,
+        activeAgentRunId: null,
+        agentSteeringQueue: [],
+        pendingAgentApproval: null,
         conversations: s.conversations.map((c) =>
           c.id === convId
             ? {
@@ -753,6 +870,9 @@ export const useEvalsStore = create<EvalsState>((set, get) => ({
         });
       };
 
+      const controller = new AbortController();
+      _activeAgentAbort = controller;
+
       try {
         await api.streamAgentChat(
           {
@@ -763,11 +883,16 @@ export const useEvalsStore = create<EvalsState>((set, get) => ({
             attachmentIds: attachments.map((a) => a.id),
             attachmentsMeta: attachments,
             branch: repo?.branches?.[0] || 'main',
+            requireApproval: state.agentRequireApproval,
           },
           (ev, data) => {
             if (ev === 'init') {
               const serverAgentId = String(data.agentMessageId || '');
               const newTitle = data.conversationTitle ? String(data.conversationTitle) : null;
+              const serverRunId = data.runId ? String(data.runId) : null;
+              if (serverRunId) {
+                set({ activeAgentRunId: serverRunId, activeAgentConvId: convId });
+              }
               if (serverAgentId && serverAgentId !== agentMsgId) {
                 const oldId = agentMsgId;
                 agentMsgId = serverAgentId;
@@ -785,6 +910,13 @@ export const useEvalsStore = create<EvalsState>((set, get) => ({
                   ),
                 }));
               }
+            } else if (ev === 'queue_updated' || ev === 'queue_consumed') {
+              const queue = (data.queue as unknown as SteeringQueueItem[]) || [];
+              set({ agentSteeringQueue: queue });
+            } else if (ev === 'approval_required') {
+              set({ pendingAgentApproval: data as unknown as PendingApprovalGate });
+            } else if (ev === 'approval_resolved') {
+              set({ pendingAgentApproval: null });
             } else if (ev === 'thinking') {
               const delta = String(data.delta || '');
               if (delta) {
@@ -822,6 +954,22 @@ export const useEvalsStore = create<EvalsState>((set, get) => ({
                   content: (m.content || '') + delta,
                 }));
               }
+            } else if (ev === 'cancelled') {
+              const cancelMsg = data.assistantMessage as ChatMessage | undefined;
+              if (cancelMsg) {
+                patchAgent(() => ({ ...cancelMsg, isStreaming: false }));
+              } else {
+                patchAgent((m) => ({
+                  ...m,
+                  isStreaming: false,
+                  content: m.content || '> ⏹️ 本次 Agent 执行已由人工中止。',
+                }));
+              }
+              set({
+                activeAgentRunId: null,
+                activeAgentConvId: null,
+                pendingAgentApproval: null,
+              });
             } else if (ev === 'done') {
               const finalMsg = data.assistantMessage as ChatMessage | undefined;
               const finalTask = data.task as TaskRecord | undefined;
@@ -833,6 +981,12 @@ export const useEvalsStore = create<EvalsState>((set, get) => ({
               if (finalTask && finalTask.id) {
                 upsertTask(finalTask);
               }
+              set({
+                activeAgentRunId: null,
+                activeAgentConvId: null,
+                pendingAgentApproval: null,
+                agentSteeringQueue: [],
+              });
             } else if (ev === 'error') {
               const errMsg = data.assistantMessage as ChatMessage | undefined;
               const errText = String(data.error || 'Agent 执行失败');
@@ -846,17 +1000,33 @@ export const useEvalsStore = create<EvalsState>((set, get) => ({
                   content: `> ⚠️ ${errText}`,
                 }));
               }
+              set({
+                activeAgentRunId: null,
+                activeAgentConvId: null,
+                pendingAgentApproval: null,
+              });
             }
-          }
+          },
+          controller.signal
         );
       } catch (err) {
+        const isAbort = err instanceof DOMException && err.name === 'AbortError';
         const msg = err instanceof Error ? err.message : '后端连接异常';
         patchAgent((m) => ({
           ...m,
           isStreaming: false,
           thinkingExpanded: false,
-          content: m.content || `> ⚠️ Agent 请求失败：${msg}`,
+          content: m.content || (isAbort ? '> ⏹️ 本次 Agent 执行已由人工中止。' : `> ⚠️ Agent 请求失败：${msg}`),
         }));
+      } finally {
+        if (_activeAgentAbort === controller) {
+          _activeAgentAbort = null;
+        }
+        set({
+          activeAgentRunId: null,
+          activeAgentConvId: null,
+          pendingAgentApproval: null,
+        });
       }
     };
     void run();
