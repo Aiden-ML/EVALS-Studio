@@ -35,6 +35,9 @@ jobs:
       - name: TypeScript typecheck
         run: npx tsc -b
 
+      - name: Run frontend unit tests (Vitest)
+        run: npm test
+
       - name: Production build
         run: npm run build
 

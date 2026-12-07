@@ -1,11 +1,12 @@
 import time
+import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..models_db import AttachmentDB, ConversationDB
+from ..models_db import AttachmentDB, ConversationDB, RepoDB
 from ..schemas import AttachmentItem, ConversationOut
 from ..serializers import conv_to_out
 from ..services.workspace_service import save_attachment
@@ -25,9 +26,11 @@ class ConvPatchIn(BaseModel):
 
 @router.post("/conversations", response_model=ConversationOut)
 def create_conversation(body: ConvCreateIn, db: Session = Depends(get_db)):
+    if not db.get(RepoDB, body.repoId):
+        raise HTTPException(status_code=404, detail="关联仓库不存在")
     now_ms = int(time.time() * 1000)
     row = ConversationDB(
-        id=f"conv-{now_ms}",
+        id=f"conv-{now_ms}-{uuid.uuid4().hex[:6]}",
         repo_id=body.repoId,
         title=body.title,
         pinned=False,

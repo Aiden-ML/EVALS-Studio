@@ -1,12 +1,14 @@
 import json
 import time
+import uuid
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from ..core.guardrails import validate_report_dir
 from ..database import get_db
-from ..models_db import ConversationDB, RepoDB
+from ..models_db import AttachmentDB, ConversationDB, RepoDB
 from ..schemas import CommitDiffOut, RepoCreateIn, RepoOut, RepoPatchIn, RepoReorderIn
 from ..serializers import conv_to_out, repo_to_out
 from ..services.git_service import get_commit_diff, inspect_repo
@@ -37,7 +39,8 @@ async def create_repo(body: RepoCreateIn, db: Session = Depends(get_db)):
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
     now_ms = int(time.time() * 1000)
-    repo_id = f"repo-{now_ms}"
+    suffix = uuid.uuid4().hex[:6]
+    repo_id = f"repo-{now_ms}-{suffix}"
     ws = ensure_repo_workspace(repo_id)
 
     branches, commits, warning = await inspect_repo(body.type, body.address)
@@ -57,7 +60,7 @@ async def create_repo(body: RepoCreateIn, db: Session = Depends(get_db)):
         created_at=now_ms,
     )
     conv_row = ConversationDB(
-        id=f"conv-{now_ms}",
+        id=f"conv-{now_ms}-{suffix}",
         repo_id=repo_id,
         title=f"{body.name.strip()} 初始评测对话",
         pinned=False,
@@ -165,6 +168,11 @@ def delete_repo(repo_id: str, db: Session = Depends(get_db)):
     row = db.get(RepoDB, repo_id)
     if not row:
         raise HTTPException(status_code=404, detail="仓库不存在")
+    atts = db.query(AttachmentDB).filter(AttachmentDB.repo_id == repo_id).all()
+    for att in atts:
+        if att.file_path:
+            Path(att.file_path).unlink(missing_ok=True)
+    db.query(AttachmentDB).filter(AttachmentDB.repo_id == repo_id).delete()
     db.query(ConversationDB).filter(ConversationDB.repo_id == repo_id).delete()
     db.delete(row)
     db.commit()

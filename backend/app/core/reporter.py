@@ -5,12 +5,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from jinja2 import BaseLoader, Environment, select_autoescape
+from jinja2 import BaseLoader, select_autoescape
+from jinja2.sandbox import ImmutableSandboxedEnvironment
 
 from ..config import settings
-from .guardrails import redact_secrets
+from .guardrails import redact_secrets, validate_report_dir
 
-_JINJA_ENV = Environment(
+_JINJA_ENV = ImmutableSandboxedEnvironment(
     loader=BaseLoader(),
     autoescape=select_autoescape(enabled_extensions=("html", "xml"), default_for_string=False),
 )
@@ -63,7 +64,11 @@ def persist_report_file(
     run_id: str,
 ) -> Path:
     """Persist the rendered Markdown report onto local disk and return its absolute path."""
-    target_dir = Path(save_dir).expanduser() if save_dir and save_dir.strip() else settings.default_report_dir
+    if save_dir and save_dir.strip():
+        safe_dir = validate_report_dir(save_dir)
+        target_dir = Path(safe_dir).expanduser()
+    else:
+        target_dir = settings.default_report_dir
     target_dir.mkdir(parents=True, exist_ok=True)
 
     date_prefix = datetime.now().strftime("%Y%m%d_%H%M%S")

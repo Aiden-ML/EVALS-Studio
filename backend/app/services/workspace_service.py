@@ -1,5 +1,6 @@
 import re
 import time
+import uuid
 from pathlib import Path
 
 import yaml
@@ -77,25 +78,39 @@ def _extract_text(file_path: Path, kind: str) -> str:
 
 
 async def save_attachment(repo_id: str, upload: UploadFile) -> dict[str, str]:
-    """Persist an uploaded context document into the project workspace and extract text."""
+    """Persist an uploaded context document into the project workspace with streaming size guard."""
     ws = ensure_repo_workspace(repo_id)
-    att_id = f"att-{int(time.time() * 1000)}"
+    att_id = f"att-{int(time.time() * 1000)}-{uuid.uuid4().hex[:6]}"
     safe_name = re.sub(r"[^\w.\-\u4e00-\u9fff ]", "_", Path(upload.filename or "document.txt").name)
     target = (ws["docs"] / f"{att_id}_{safe_name}").resolve()
     if ws["docs"].resolve() not in target.parents:
         raise ValueError("Attachment filename escapes workspace directory")
 
-    content = await upload.read()
-    if len(content) > settings.max_upload_bytes:
-        raise OverflowError(f"文件大小超过上限 ({settings.max_upload_bytes // (1024 * 1024)} MB)")
-    target.write_bytes(content)
+    # Stream in 64KB chunks to enforce max_upload_bytes without buffering arbitrary payloads in RAM
+    total_bytes = 0
+    chunk_size = 64 * 1024
+    try:
+        with target.open("wb") as out_f:
+            while True:
+                chunk = await upload.read(chunk_size)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > settings.max_upload_bytes:
+                    raise OverflowError(
+                        f"文件大小超过上限 ({settings.max_upload_bytes // (1024 * 1024)} MB)"
+                    )
+                out_f.write(chunk)
+    except Exception:
+        target.unlink(missing_ok=True)
+        raise
 
     kind = _detect_kind(safe_name)
     extracted = _extract_text(target, kind)
     return {
         "id": att_id,
         "name": safe_name,
-        "size": _format_size(len(content)),
+        "size": _format_size(total_bytes),
         "kind": kind,
         "file_path": str(target),
         "extracted_text": extracted,

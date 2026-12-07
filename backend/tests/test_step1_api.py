@@ -135,7 +135,7 @@ def test_models_crud_masking_and_connectivity(client: TestClient, monkeypatch: p
     assert client.delete(f"/api/models/{model['id']}").status_code == 200
 
 
-def test_templates_conversations_and_archive(client: TestClient):
+def test_templates_conversations_and_archive(client: TestClient, sample_local_git_repo: Path):
     # Upsert, toggle, and delete EvalTemplate
     etpl = {
         "id": "etpl-test-1",
@@ -171,8 +171,15 @@ def test_templates_conversations_and_archive(client: TestClient):
     assert toggled_r.json()["enabled"] is False
     assert client.delete("/api/templates/report/rtpl-test-1").status_code == 200
 
-    # Conversation CRUD + Archive + Restore
-    conv = client.post("/api/conversations", json={"repoId": "repo-1", "title": "测试对话"}).json()
+    # Conversation CRUD + Archive + Restore (against a real bound repository)
+    repo_resp = client.post(
+        "/api/repos",
+        json={"name": "conv-repo", "type": "Local Git", "address": str(sample_local_git_repo)},
+    )
+    assert repo_resp.status_code == 200
+    repo_id = repo_resp.json()["repo"]["id"]
+
+    conv = client.post("/api/conversations", json={"repoId": repo_id, "title": "测试对话"}).json()
     renamed = client.patch(f"/api/conversations/{conv['id']}", json={"title": "重命名对话", "pinned": True})
     assert renamed.status_code == 200
     assert renamed.json()["title"] == "重命名对话"

@@ -56,13 +56,18 @@ def test_report_dir_and_ssrf_guardrails(client: TestClient):
     bad = client.patch("/api/settings", json={"defaultReportDir": "../../../etc"})
     assert bad.status_code == 400
 
-    # SSRF cloud metadata and non-HTTP schemes blocked
-    with pytest.raises(ValueError):
-        validate_outbound_url("file:///etc/passwd")
-    with pytest.raises(ValueError):
-        validate_outbound_url("http://169.254.169.254/latest/meta-data/")
-    with pytest.raises(ValueError):
-        validate_outbound_url("http://metadata.google.internal/computeMetadata/v1/")
+    # SSRF cloud metadata, IPv4-mapped IPv6 link-local, unspecified, and non-HTTP schemes blocked
+    for bad_url in (
+        "file:///etc/passwd",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://169.254.10.20/internal",
+        "http://[::ffff:169.254.169.254]/latest/meta-data/",
+        "http://[fe80::1]/",
+        "http://0.0.0.0:8000/",
+        "http://metadata.google.internal/computeMetadata/v1/",
+    ):
+        with pytest.raises(ValueError):
+            validate_outbound_url(bad_url)
     assert validate_outbound_url("http://127.0.0.1:8000/api/health") == "http://127.0.0.1:8000/api/health"
 
     # Model gateway rejects SSRF metadata URLs cleanly with 400
@@ -114,3 +119,42 @@ def test_examples_directory_and_builtin_skills_are_valid():
     skills = scan_skills()
     skill_ids = {s["id"] for s in skills}
     assert {"security-audit", "open-code-review", "release-hygiene", "technical-writing"}.issubset(skill_ids)
+
+
+@pytest.mark.asyncio
+async def test_jinja2_ssti_git_flag_injection_suite_ssrf_and_archive_404(client: TestClient):
+    from app.core.reporter import render_report_markdown
+    from app.services.git_service import get_commit_diff, parse_github_owner_repo
+    from app.services.sandbox_service import execute_declarative_suite
+
+    # 1. Jinja2 SSTI / RCE attempt must be blocked by ImmutableSandboxedEnvironment
+    ssti_out = render_report_markdown(
+        "{{ ''.__class__.__mro__[1].__subclasses__() }}",
+        {"repo_name": "demo"},
+    )
+    assert "模板渲染异常" in ssti_out
+    assert "Popen" not in ssti_out and "subclasses" not in ssti_out
+
+    # 2. Git flag injection & malformed owner/repo rejected
+    with pytest.raises(ValueError):
+        await get_commit_diff("r1", "Local Git", ".", "--upload-pack=calc.exe")
+    assert parse_github_owner_repo("https://github.com/owner/repo?x=1") is None
+
+    # 3. Declarative HTTP suite blocks SSRF metadata targets
+    suite_res = await execute_declarative_suite(
+        {
+            "testcases": [
+                {
+                    "name": "ssrf-attempt",
+                    "steps": [{"type": "http", "method": "GET", "url": "http://169.254.169.254/latest/meta-data/"}],
+                }
+            ]
+        }
+    )
+    assert suite_res["failed"] == 1
+    assert "SSRF" in suite_res["cases"][0]["logs"][0]
+
+    # 4. Missing repo/archive endpoints return consistent 404
+    assert client.post("/api/conversations", json={"repoId": "repo-does-not-exist", "title": "t"}).status_code == 404
+    assert client.post("/api/archive/repos/repo-does-not-exist/restore").status_code == 404
+    assert client.delete("/api/archive/repos/repo-does-not-exist").status_code == 404

@@ -49,7 +49,9 @@ def parse_github_owner_repo(address: str) -> tuple[str, str] | None:
         cleaned = cleaned[len("github.com/") :]
     parts = cleaned.split("/")
     if len(parts) >= 2 and parts[0] and parts[1]:
-        return parts[0], parts[1]
+        owner, repo_name = parts[0], parts[1]
+        if re.fullmatch(r"[A-Za-z0-9_.\-]+", owner) and re.fullmatch(r"[A-Za-z0-9_.\-]+", repo_name):
+            return owner, repo_name
     return None
 
 
@@ -208,10 +210,13 @@ async def inspect_repo(repo_type: str, address: str) -> tuple[list[str], list[di
 
 
 async def get_commit_diff(repo_id: str, repo_type: str, address: str, sha: str) -> dict[str, Any]:
+    clean_sha = (sha or "").strip()
+    if not clean_sha or clean_sha.startswith("-") or not re.fullmatch(r"[A-Za-z0-9_./~^@\-]+", clean_sha):
+        raise ValueError(f"非法的 Git 提交引用: {sha}")
     if repo_type == "Local Git":
         p = Path(address).expanduser()
         repo = GitRepo(str(p), search_parent_directories=False)
-        commit = repo.commit(sha)
+        commit = repo.commit(clean_sha)
         if commit.parents:
             diff_text = repo.git.diff(commit.parents[0].hexsha, commit.hexsha)
         else:

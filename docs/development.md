@@ -77,8 +77,8 @@ description: 一句话说明该 Skill 的检查重点
 - **提交前本地一键核验**：
 
 ```bash
-# 1. 前端类型检查与构建
-npx tsc -b && npm run build
+# 1. 前端类型检查、单元测试与构建
+npx tsc -b && npm test && npm run build
 
 # 2. 后端 Lint、安全审计与全量单测
 cd backend

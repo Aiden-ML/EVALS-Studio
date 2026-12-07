@@ -18,4 +18,6 @@ backend/.venv/Scripts/python.exe benchmarks/fetch_datasets.py
 backend/.venv/Scripts/python.exe -u benchmarks/run_benchmarks.py --seed 42
 ```
 
+> **关于静态安全污点引擎（Opengrep，可选）**：如希望完整复现 OWASP BenchmarkPython 的双引擎污点分数（`TPR 53.0% / Youden J 30.0%`），可将官方开源 [Opengrep](https://github.com/opengrep/opengrep/releases) 二进制与 [opengrep-rules](https://github.com/opengrep/opengrep-rules) 的 `python/` 安全规则放至 `backend/bin/opengrep/` 与 `backend/bin/opengrep-rules/`（不安装时系统自动优雅降级为 Bandit 静态扫描）。
+
 完整实测数据、95% Wilson 置信区间与误差分析见 [`docs/benchmarks.md`](../docs/benchmarks.md)。
