@@ -17,9 +17,11 @@ def list_archive(db: Session = Depends(get_db)):
 @router.post("/repos/{repo_id}/restore")
 def restore_repo(repo_id: str, db: Session = Depends(get_db)):
     repo = db.get(RepoDB, repo_id)
+    convs = db.query(ConversationDB).filter(ConversationDB.repo_id == repo_id, ConversationDB.archived == True).all()  # noqa: E712
+    if not repo and not convs:
+        raise HTTPException(status_code=404, detail="归档仓库不存在")
     if repo:
         repo.archived = False
-    convs = db.query(ConversationDB).filter(ConversationDB.repo_id == repo_id, ConversationDB.archived == True).all()  # noqa: E712
     for c in convs:
         c.archived = False
         c.updated_at_label = "已恢复"
@@ -29,8 +31,14 @@ def restore_repo(repo_id: str, db: Session = Depends(get_db)):
 
 @router.delete("/repos/{repo_id}")
 def delete_archived_repo(repo_id: str, db: Session = Depends(get_db)):
-    db.query(ConversationDB).filter(ConversationDB.repo_id == repo_id, ConversationDB.archived == True).delete()  # noqa: E712
     repo = db.get(RepoDB, repo_id)
+    archived_count = (
+        db.query(ConversationDB)
+        .filter(ConversationDB.repo_id == repo_id, ConversationDB.archived == True)  # noqa: E712
+        .delete()
+    )
+    if not (repo and repo.archived) and archived_count == 0:
+        raise HTTPException(status_code=404, detail="归档仓库不存在")
     if repo and repo.archived:
         db.delete(repo)
     db.commit()

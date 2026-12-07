@@ -1,6 +1,7 @@
 """Kernel-level enterprise guardrails: secret redaction, timeout circuit-breaking, and fault isolation."""
 
 import asyncio
+import ipaddress
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -126,7 +127,7 @@ def validate_report_dir(path_str: str) -> str:
 
 
 def validate_outbound_url(url: str) -> str:
-    """Validate outbound HTTP(S) targets and block cloud metadata SSRF endpoints."""
+    """Validate outbound HTTP(S) targets and block cloud metadata, link-local, and unspecified SSRF endpoints."""
     cleaned = (url or "").strip()
     parsed = urlparse(cleaned)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
@@ -134,4 +135,15 @@ def validate_outbound_url(url: str) -> str:
     host = (parsed.hostname or "").lower().strip(".")
     if not host or host in _BLOCKED_SSRF_HOSTS:
         raise ValueError(f"安全拦截：禁止访问云元数据或受限目标地址 ({host})")
+    # Parse IP literals (including IPv4-mapped IPv6 such as ::ffff:169.254.169.254)
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+            ip_obj = ip_obj.ipv4_mapped
+        if ip_obj.is_link_local or ip_obj.is_unspecified or ip_obj.is_multicast:
+            raise ValueError(f"安全拦截：禁止访问链路本地/未指定网络地址 ({host})")
+    except ValueError as exc:
+        if "安全拦截" in str(exc):
+            raise
+        # Non-IP hostname; already checked against blocked metadata hostnames above
     return cleaned

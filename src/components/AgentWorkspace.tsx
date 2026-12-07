@@ -208,32 +208,27 @@ export const AgentWorkspace: React.FC<{ onToast: (msg: string) => void }> = ({ o
     if (!files || files.length === 0) return;
     const repoId = activeRepo?.id || repos[0]?.id || 'default';
     const uploaded: AttachmentItem[] = [];
+    const failedNames: string[] = [];
     for (let idx = 0; idx < files.length; idx += 1) {
       const f = files[idx];
       try {
         const saved = await api.uploadAttachment(repoId, f);
         uploaded.push(saved);
-      } catch {
-        const ext = f.name.split('.').pop()?.toLowerCase() || '';
-        const kind: AttachmentItem['kind'] =
-          ext === 'pdf'
-            ? 'pdf'
-            : ext === 'md' || ext === 'txt'
-            ? 'md'
-            : ['png', 'jpg', 'jpeg', 'webp', 'svg'].includes(ext)
-            ? 'image'
-            : 'code';
-        const kb = Math.max(1, Math.round(f.size / 1024));
-        uploaded.push({
-          id: `att-${Date.now()}-${idx}`,
-          name: f.name,
-          size: kb > 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${kb} KB`,
-          kind,
-        });
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : '上传失败';
+        failedNames.push(`${f.name} (${reason})`);
       }
     }
-    setAttachments((prev) => [...prev, ...uploaded]);
-    onToast(`已上传并解析 ${uploaded.length} 个评测上下文文件`);
+    if (uploaded.length > 0) {
+      setAttachments((prev) => [...prev, ...uploaded]);
+      onToast(`已上传并解析 ${uploaded.length} 个评测上下文文件`);
+    }
+    if (failedNames.length > 0) {
+      onToast(`部分附件上传失败：${failedNames.join('；')}`);
+    }
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
   };
 
   const handleSend = () => {

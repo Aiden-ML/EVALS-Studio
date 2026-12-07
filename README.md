@@ -106,8 +106,8 @@ npm run dev
 ## 质量检查与测试
 
 ```bash
-# 前端类型检查与生产构建
-npx tsc -b && npm run build
+# 前端类型检查、单元测试与生产构建
+npx tsc -b && npm test && npm run build
 
 # 后端静态规范、安全扫描与全量自动化测试
 cd backend

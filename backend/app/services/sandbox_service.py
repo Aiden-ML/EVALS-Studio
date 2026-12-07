@@ -14,6 +14,8 @@ from typing import Any
 import httpx
 from git import Repo as GitRepo
 
+from ..core.guardrails import validate_outbound_url
+
 
 @dataclass
 class CommandExecResult:
@@ -235,6 +237,12 @@ async def execute_declarative_suite(
                         url = base_url.rstrip("/") + url
                     if not url.startswith(("http://", "https://")):
                         step_logs.append("HTTP skipped (no live target endpoint configured)")
+                        continue
+                    try:
+                        url = validate_outbound_url(url)
+                    except ValueError as exc:
+                        tc_ok = False
+                        step_logs.append(f"HTTP blocked by SSRF guardrail: {exc}")
                         continue
                     method = str(step.get("method") or "GET").upper()
                     expect_status = int(step.get("expect_status", 200))
