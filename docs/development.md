@@ -25,6 +25,7 @@ EVALS-Studio/
 │       ├── shared/                # PipelineCanvas 无限画布、GitHubCommitList
 │       └── ui/                    # 基础 UI 原子组件与 Markdown 渲染器
 └── backend/                       # 后端 Python 3.12 + FastAPI + SQLite 微内核
+    ├── .env.example               # 环境变量配置模板（复制为 .env 使用，绝不提交真实密钥）
     ├── pyproject.toml             # 依赖、Ruff 与 Pytest 统一配置
     ├── app/
     │   ├── main.py                # FastAPI 入口、生命周期迁移、可选 Token 中间件

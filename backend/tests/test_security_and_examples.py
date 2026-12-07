@@ -6,10 +6,18 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from app.config import PROJECT_ROOT, settings
+from app.config import PROJECT_ROOT, Settings, settings
 from app.core.guardrails import validate_outbound_url, validate_report_dir
 from app.engines.contract_fuzz_engine import validate_openapi_document
 from app.services.workspace_service import scan_skills
+
+
+def test_env_aliases_load_documented_security_flags(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("EVALS_API_TOKEN", "alias-token-check")
+    monkeypatch.setenv("EVALS_ENABLE_API_DOCS", "false")
+    loaded = Settings(_env_file=None)
+    assert loaded.api_token == "alias-token-check"
+    assert loaded.enable_api_docs is False
 
 
 def test_optional_api_token_middleware_prevents_naked_exposure(
@@ -56,6 +64,28 @@ def test_report_dir_and_ssrf_guardrails(client: TestClient):
     with pytest.raises(ValueError):
         validate_outbound_url("http://metadata.google.internal/computeMetadata/v1/")
     assert validate_outbound_url("http://127.0.0.1:8000/api/health") == "http://127.0.0.1:8000/api/health"
+
+    # Model gateway rejects SSRF metadata URLs cleanly with 400
+    ssrf_fetch = client.post(
+        "/api/models/fetch",
+        json={"provider": "custom", "baseUrl": "http://169.254.169.254/latest/meta-data", "apiKey": "sk-test"},
+    )
+    assert ssrf_fetch.status_code == 400
+    ssrf_batch = client.post(
+        "/api/models/batch",
+        json={
+            "items": [
+                {
+                    "name": "evil-model",
+                    "provider": "custom",
+                    "providerLabel": "Custom",
+                    "baseUrl": "file:///etc/passwd",
+                    "apiKey": "sk-test",
+                }
+            ]
+        },
+    )
+    assert ssrf_batch.status_code == 400
 
 
 def test_examples_directory_and_builtin_skills_are_valid():

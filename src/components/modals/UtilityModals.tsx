@@ -175,7 +175,7 @@ export const ArchiveModal: React.FC<{ onToast: (msg: string) => void }> = ({ onT
 };
 
 /**
- * 弹窗 05-B: 全局搜索浮窗 (⌘K) — 仅搜索活跃仓库、对话与消息内容，严格排除已归档内容！
+ * Global search modal (Cmd/Ctrl+K): searches active repos, conversations, and messages only.
  */
 export const GlobalSearchModal: React.FC = () => {
   const activeModal = useEvalsStore((s) => s.activeModal);
@@ -314,7 +314,7 @@ export const GlobalSearchModal: React.FC = () => {
 };
 
 /**
- * 弹窗 05-C: 删除项目二次确认弹窗（双向同步解绑警告）
+ * Confirmation modal for permanently deleting a bound repository and its associated workspace state.
  */
 export const DeleteRepoConfirmModal: React.FC<{ onToast: (msg: string) => void }> = ({
   onToast,

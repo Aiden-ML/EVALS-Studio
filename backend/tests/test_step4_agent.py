@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from app.capabilities.base import CapabilityResult, EvalContext, ModelEndpoint
+from app.capabilities.base import CapabilityResult, ModelEndpoint
 from app.core.agent_router import parse_agent_request
 from app.database import Base
 from app.engines.agent_loop_engine import EvalAgentDeps, run_autonomous_agent_loop
@@ -113,7 +113,7 @@ async def test_agent_loop_completion_verifier_and_model_retry_self_correction(
     Base.metadata.create_all(bind=eng)
     sf = sessionmaker(autocommit=False, autoflush=False, bind=eng)
 
-    async def _fast_exec(cap_id: str, ctx: EvalContext, *, timeout_sec: float = 120.0) -> CapabilityResult:
+    async def _fast_exec(cap_id: str, *_args, **_kwargs) -> CapabilityResult:
         return CapabilityResult(
             capability_id=cap_id,
             capability_name="供应链安全扫描",
@@ -267,7 +267,7 @@ def test_agent_chat_stream_fixed_template_fast_path_and_persistence(
     sample_local_git_repo: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    async def _fast_exec(cap_id: str, ctx: EvalContext, *, timeout_sec: float = 120.0) -> CapabilityResult:
+    async def _fast_exec(cap_id: str, *_args, **_kwargs) -> CapabilityResult:
         return CapabilityResult(
             capability_id=cap_id,
             capability_name=cap_id,

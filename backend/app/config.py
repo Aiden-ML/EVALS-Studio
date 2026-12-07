@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_ROOT = Path(__file__).resolve().parent.parent
@@ -17,8 +18,14 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8000
     # Optional API bearer token for non-localhost/team deployments (empty = local single-user mode)
-    api_token: str = ""
-    enable_api_docs: bool = True
+    api_token: str = Field(
+        default="",
+        validation_alias=AliasChoices("EVALS_API_TOKEN", "API_TOKEN"),
+    )
+    enable_api_docs: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("EVALS_ENABLE_API_DOCS", "ENABLE_API_DOCS"),
+    )
     cors_origins: list[str] = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",
