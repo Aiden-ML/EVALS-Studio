@@ -141,6 +141,8 @@ def task_to_out(row: TaskRecordDB) -> TaskRecordOut:
         reportPath=row.report_path,
         canResume=can_resume,
         failFast=bool(checkpoint.get("fail_fast", True)),
+        gate=checkpoint.get("gate"),
+        skippedCapabilities=list(checkpoint.get("skipped_capabilities") or []),
     )
 
 

@@ -234,6 +234,8 @@ def _aggregate_report_sections(results: list[CapabilityResult]) -> tuple[str, st
             f"- **{res.capability_name}** (`{res.capability_id}`) — `{res.status}` ({_format_duration(res.duration_ms)}): {res.summary}"
         )
 
+    skipped_caps = [r.capability_name for r in results if r.status == "SKIPPED"]
+
     if all_findings:
         rows = [
             "| 严重级 | 能力 | 位置 | 标题 | 共识/校验 | 建议 |",
@@ -245,13 +247,24 @@ def _aggregate_report_sections(results: list[CapabilityResult]) -> tuple[str, st
             sugg = (f.suggestion or f.description or "-").replace("|", "/").replace("\n", " ")[:140]
             rows.append(f"| **{f.severity}** | `{f.capability_id}` | `{loc}` | {title} | {f.consensus} | {sugg} |")
         findings_md = "\n".join(rows)
+        if skipped_caps:
+            findings_md += (
+                f"\n\n> ⚠️ 以下能力未执行（已跳过）：{'、'.join(skipped_caps)}，本次结果未完整覆盖。"
+            )
     elif not results or non_skipped_count == 0:
-        findings_md = "本次流水线所有检查项均被跳过（未产生有效核验结果），不能作为通过依据。"
+        findings_md = (
+            f"本次流水线所有检查项均被跳过（未执行：{'、'.join(skipped_caps) or '无有效检查'}），"
+            "未产生有效核验结果，不能作为通过依据。"
+        )
+    elif skipped_caps:
+        findings_md = (
+            f"⚠️ 存在未执行的跳过项（{'、'.join(skipped_caps)}），本次评测未完整覆盖，结果不可视为全量通过。"
+        )
     else:
         findings_md = "未检出需拦截的高危缺陷，各项核验指标正常。"
 
     sandbox_md = "\n".join(summary_lines) if summary_lines else "无执行阶段记录。"
-    has_skipped = any(r.status == "SKIPPED" for r in results)
+    has_skipped = bool(skipped_caps)
     if not results or non_skipped_count == 0:
         overall_gate = "SKIPPED"
     elif has_block_or_error:
@@ -314,14 +327,16 @@ def create_orchestrated_task_record(
                     g_repo.close()
             except Exception:
                 resolved_sha = ""
-        # 2. Fallback to cached commits filtered by requested branch
+        # 2. Fallback to cached commits filtered by requested branch (never cross-substitute another branch's SHA)
         if not resolved_sha and repo.commits_json:
             try:
                 commits = json.loads(repo.commits_json)
-                branch_matched = [c for c in commits if c.get("branch") == resolved_branch]
-                chosen = branch_matched[0] if branch_matched else (commits[0] if commits else None)
-                if chosen:
-                    resolved_sha = str(chosen.get("sha", ""))
+                if resolved_branch:
+                    branch_matched = [c for c in commits if c.get("branch") == resolved_branch]
+                    if branch_matched:
+                        resolved_sha = str(branch_matched[0].get("sha", ""))
+                elif commits:
+                    resolved_sha = str(commits[0].get("sha", ""))
             except Exception:
                 resolved_sha = ""
 
@@ -801,6 +816,7 @@ async def run_orchestrated_task(
 
     # Final Report Synthesis & Persistence (fully fault-isolated so tasks never stall in '运行中')
     findings_md, sandbox_md, overall_gate = _aggregate_report_sections(all_results)
+    skipped_caps = [r.capability_name for r in all_results if r.status == "SKIPPED"]
     if cancelled:
         overall_gate = "CANCELLED"
     elif fail_fast_triggered:
@@ -831,11 +847,20 @@ async def run_orchestrated_task(
                 "block_status": overall_gate,
             },
         )
+        # Guarantee every report — regardless of template (built-in or custom) — explicitly records
+        # the authoritative gate verdict and any skipped capabilities so switching templates never alters conclusions.
+        if "{{ block_status }}" not in template_md and "block_status" not in template_md:
+            skip_suffix = f"（未执行项：{'、'.join(skipped_caps)}）" if skipped_caps else ""
+            report_md = (
+                report_md.rstrip()
+                + f"\n\n---\n\n> **门禁判定**：**{overall_gate}**{skip_suffix}\n"
+            )
         saved_path = persist_report_file(report_md, save_dir, repo_name, commit_sha or "HEAD", task_id)
     except Exception as exc:
         checkpoint["report_pending"] = True
         checkpoint["report_error"] = str(exc)
         checkpoint["gate"] = overall_gate
+        checkpoint["skipped_capabilities"] = skipped_caps
         logs.append(
             {
                 "ts": _now_ts(),
@@ -865,6 +890,7 @@ async def run_orchestrated_task(
     checkpoint.pop("report_pending", None)
     checkpoint.pop("report_error", None)
     checkpoint["gate"] = overall_gate
+    checkpoint["skipped_capabilities"] = skipped_caps
 
     if task_bus.is_cancelled(task_id):
         cancelled = True
@@ -873,7 +899,12 @@ async def run_orchestrated_task(
 
     final_status = (
         "异常"
-        if (cancelled or overall_gate.startswith("BLOCK") or overall_gate == "SKIPPED")
+        if (
+            cancelled
+            or overall_gate.startswith("BLOCK")
+            or overall_gate == "SKIPPED"
+            or bool(skipped_caps)
+        )
         else "已通过"
     )
     logs.append(

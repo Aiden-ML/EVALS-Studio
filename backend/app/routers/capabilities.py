@@ -226,6 +226,8 @@ async def run_single_capability(
                 "block_status": verdict,
             },
         )
+        if "block_status" not in tpl_md:
+            report_md = report_md.rstrip() + f"\n\n---\n\n> **门禁判定**：**{verdict}**\n"
         setting_row = db.get(AppSettingDB, "default_report_dir")
         save_dir = (
             (repo_row.custom_report_dir if repo_row and repo_row.custom_report_dir else None)

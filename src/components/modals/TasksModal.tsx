@@ -346,9 +346,21 @@ export const TasksModal: React.FC<{ onToast: (msg: string) => void }> = ({ onToa
                         <div className="ml-4 pl-3.5 border-l-[1.5px] border-dashed border-slate-400 space-y-1 pt-1">
                           {grp.items.map((tk) => {
                             const isSelected = tk.id === activeTask?.id;
+                            const hasSkipped = (tk.skippedCapabilities?.length ?? 0) > 0;
+                            const isAllSkipped = tk.gate === 'SKIPPED';
+                            const statusLabel =
+                              tk.status === '运行中'
+                                ? '运行中'
+                                : isAllSkipped
+                                ? '未执行'
+                                : hasSkipped
+                                ? '未全量执行'
+                                : tk.status;
                             const statusBadge =
                               tk.status === '运行中'
                                 ? 'bg-yellow text-ink border-ink'
+                                : isAllSkipped || hasSkipped
+                                ? 'bg-[#FEF3C7] text-[#B45309] border-[#F59E0B]'
                                 : tk.status === '已通过'
                                 ? 'bg-[#DCFCE7] text-[#15803D] border-[#16A34A]'
                                 : 'bg-[#FEE2E2] text-[#B91C1C] border-[#DC2626]';
@@ -381,6 +393,11 @@ export const TasksModal: React.FC<{ onToast: (msg: string) => void }> = ({ onToa
                                     <span className="font-mono">#{tk.commitSha}</span>
                                     <span>· {tk.timeLabel}</span>
                                   </div>
+                                  {hasSkipped && (
+                                    <div className="mt-0.5 text-[10px] font-semibold text-[#B45309] truncate">
+                                      未执行：{tk.skippedCapabilities!.join('、')}
+                                    </div>
+                                  )}
                                 </div>
 
                                 <span
@@ -389,7 +406,7 @@ export const TasksModal: React.FC<{ onToast: (msg: string) => void }> = ({ onToa
                                     statusBadge
                                   )}
                                 >
-                                  {tk.status}
+                                  {statusLabel}
                                 </span>
                               </div>
                             );
@@ -469,7 +486,28 @@ export const TasksModal: React.FC<{ onToast: (msg: string) => void }> = ({ onToa
                             <span className="font-mono text-[11px] font-black px-2 py-0.5 rounded-full bg-subtle border border-borderLight text-ink shrink-0">
                               {activeTask.progressPct}%
                             </span>
+                            {activeTask.gate && (
+                              <span
+                                className={cn(
+                                  'font-mono text-[10.5px] font-bold px-2 py-0.5 rounded-full border shrink-0',
+                                  activeTask.gate.startsWith('BLOCK')
+                                    ? 'bg-[#FEE2E2] text-[#B91C1C] border-[#FCA5A5]'
+                                    : activeTask.gate === 'SKIPPED' ||
+                                      activeTask.gate === 'WARN' ||
+                                      activeTask.gate === 'CANCELLED'
+                                    ? 'bg-[#FEF3C7] text-[#B45309] border-[#F59E0B]'
+                                    : 'bg-[#DCFCE7] text-[#15803D] border-[#86EFAC]'
+                                )}
+                              >
+                                门禁：{activeTask.gate}
+                              </span>
+                            )}
                           </div>
+                          {activeTask.skippedCapabilities && activeTask.skippedCapabilities.length > 0 && (
+                            <div className="mt-1.5 px-2.5 py-1.5 rounded-[8px] bg-[#FEF3C7] border border-[#F59E0B] text-[11px] font-bold text-[#92400E]">
+                              未执行项（已跳过）：{activeTask.skippedCapabilities.join('、')} — 结果不可视为全量通过
+                            </div>
+                          )}
                           <div className="text-[11px] text-muted mt-1 break-all">
                             参评模型：{activeTask.modelsLabel} · 落盘路径：
                             <code className="ml-1 px-1.5 py-0.5 bg-subtle rounded font-mono text-[10.5px]">

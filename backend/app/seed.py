@@ -63,7 +63,7 @@ async def seed_initial_data(db: Session) -> None:
                 name="版本全量验收报告",
                 tags_json=json.dumps(["回归", "全量"], ensure_ascii=False),
                 enabled=True,
-                markdown="# 版本全量验收报告\n\n> 仓库：{{ repo_name }} · 分支：{{ branch }} · 提交：{{ commit_sha }}\n\n## 1. 验收指标汇总\n\n{{ cross_review_findings }}\n\n## 2. 沙箱集成与系统验证\n\n{{ sandbox_results }}",
+                markdown="# 版本全量验收报告\n\n> 仓库：{{ repo_name }} · 分支：{{ branch }} · 提交：{{ commit_sha }} · 门禁判定：**{{ block_status }}**\n\n## 1. 验收指标汇总\n\n{{ cross_review_findings }}\n\n## 2. 沙箱集成与系统验证\n\n{{ sandbox_results }}",
                 created_at=now_ms + 1,
             ),
             ReportTemplateDB(
@@ -71,7 +71,7 @@ async def seed_initial_data(db: Session) -> None:
                 name="AI 价值与幻觉审计",
                 tags_json=json.dumps(["AI", "交叉"], ensure_ascii=False),
                 enabled=True,
-                markdown="# AI 价值与幻觉审计单\n\n> 评测模型：{{ models }}\n\n## RAG & Agent 指标明细\n\n{{ sandbox_results }}\n\n## 交叉审阅结论\n\n{{ cross_review_findings }}",
+                markdown="# AI 价值与幻觉审计单\n\n> 评测模型：{{ models }} · 门禁判定：**{{ block_status }}**\n\n## RAG & Agent 指标明细\n\n{{ sandbox_results }}\n\n## 交叉审阅结论\n\n{{ cross_review_findings }}",
                 created_at=now_ms + 2,
             ),
             ReportTemplateDB(

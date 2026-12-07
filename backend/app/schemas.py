@@ -204,6 +204,8 @@ class TaskRecordOut(BaseModel):
     reportPath: str | None = None
     canResume: bool = False
     failFast: bool = True
+    gate: str | None = None
+    skippedCapabilities: list[str] = Field(default_factory=list)
 
 
 class ArchivedChatSummary(BaseModel):
